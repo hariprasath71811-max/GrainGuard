@@ -1,0 +1,20 @@
+# Ignore Node.js dependencies
+node_modules/
+
+# Ignore frontend build output
+frontend/dist/
+
+# Ignore SQLite database files and WAL/SHM files
+*.db
+*.db-wal
+*.db-shm
+
+# Ignore PlatformIO firmware build files
+firmware/.pio/
+
+# Ignore environment variables
+.env
+.env.*
+
+# Ignore log files
+*.log
