@@ -109,10 +109,13 @@ export function normalizeTelemetry(input, source = 'http', settings = DEFAULT_SE
   const openMv = Number(settings?.openMv) || SENSOR_CONFIG.OPEN_MV;
   const safeThreshold = Number(settings?.safeMoistureThreshold) || 14;
   const usingCustomCal =
-    Math.abs(rRefOhms - SENSOR_CONFIG.R_REF_OHMS) > 0.5 ||
-    Math.abs(openMv - SENSOR_CONFIG.OPEN_MV) > 0.5;
+    !input._trustParsed &&
+    (Math.abs(rRefOhms - SENSOR_CONFIG.R_REF_OHMS) > 0.5 ||
+      Math.abs(openMv - SENSOR_CONFIG.OPEN_MV) > 0.5);
 
-  const isOpen = mv >= openMv;
+  const isOpen = input._trustParsed
+    ? input.status === 'DRY / AIR' && Number(input.rProbe) >= 1000000
+    : mv >= openMv;
   const computedRProbe = computeProbeResistance(mv, rRefOhms, openMv);
   const rProbe =
     !usingCustomCal && input.rProbe !== undefined && Number.isFinite(Number(input.rProbe))
@@ -144,6 +147,19 @@ export function normalizeTelemetry(input, source = 'http', settings = DEFAULT_SE
       safeThreshold,
       settings?.grainCrop || 'Paddy / Rice'
     ),
+    temperature:
+      input.temperature !== undefined && Number.isFinite(Number(input.temperature))
+        ? Number(Number(input.temperature).toFixed(1))
+        : null,
+    humidity:
+      input.humidity !== undefined && Number.isFinite(Number(input.humidity))
+        ? Number(Number(input.humidity).toFixed(1))
+        : null,
+    bagCount:
+      input.bagCount !== undefined && Number.isFinite(Number(input.bagCount))
+        ? Math.max(0, Math.round(Number(input.bagCount)))
+        : null,
+    event: typeof input.event === 'string' ? input.event : null,
     source,
     createdAt: input.createdAt || new Date().toISOString(),
   };
@@ -152,9 +168,26 @@ export function normalizeTelemetry(input, source = 'http', settings = DEFAULT_SE
 /**
  * Parses a single Serial Monitor line from the ESP32:
  *  1) JSON line: {"raw":2150,"mv":1780.2,"rProbe":5500.8,"moisturePercent":63.0,"status":"WET / WATER"}
- *  2) Key-value line: RawADC=2150 | mV=1780.2 | ...
- * Returns null for informational/non-reading lines.
+ *  2) Pipe-delimited table line: 2150 | 1780 | 11.71 kOhm | WET / WATER | 64 %
+ *  3) Key-value line: RawADC=2150 | mV=1780.2 | ...
+ * Returns null for informational/header/non-reading lines.
  */
+function parseResistanceCell(cell) {
+  const clean = cell.trim();
+  if (!clean) return undefined;
+  if (clean.startsWith('>')) {
+    return 10000000.0;
+  }
+  const match = clean.match(/([0-9]+(?:\.[0-9]+)?)\s*(MOhm|kOhm|Ohm)/i);
+  if (!match) return undefined;
+  const val = Number(match[1]);
+  if (!Number.isFinite(val)) return undefined;
+  const unit = match[2].toLowerCase();
+  if (unit === 'mohm') return val * 1000000.0;
+  if (unit === 'kohm') return val * 1000.0;
+  return val;
+}
+
 export function parseSerialLine(line, settings = DEFAULT_SETTINGS) {
   if (typeof line !== 'string') return null;
   const trimmed = line.trim();
@@ -170,6 +203,31 @@ export function parseSerialLine(line, settings = DEFAULT_SETTINGS) {
     } catch {
       return null;
     }
+  }
+
+  // Pipe-delimited table: RawADC | mV | R_probe | State | Moisture
+  const parts = trimmed.split('|').map((p) => p.trim());
+  if (parts.length === 5 && /^\d+(?:\.\d+)?$/.test(parts[0]) && /^\d+(?:\.\d+)?$/.test(parts[1])) {
+    const raw = Number(parts[0]);
+    const mv = Number(parts[1]);
+    const rProbe = parseResistanceCell(parts[2]);
+    const status = VALID_STATUSES.includes(parts[3]) ? parts[3] : undefined;
+    const pctMatch = parts[4].match(/([0-9]+(?:\.[0-9]+)?)/);
+    const moisturePercent = pctMatch ? Number(pctMatch[1]) : undefined;
+
+    return normalizeTelemetry(
+      {
+        deviceId: SENSOR_CONFIG.DEFAULT_DEVICE_ID,
+        raw,
+        mv,
+        rProbe,
+        status,
+        moisturePercent,
+        _trustParsed: true,
+      },
+      'serial',
+      settings
+    );
   }
 
   const rawMatch = trimmed.match(/raw(?:Adc)?\s*=\s*(\d+)/i);

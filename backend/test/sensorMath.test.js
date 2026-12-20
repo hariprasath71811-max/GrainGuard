@@ -47,6 +47,31 @@ test('parseSerialLine handles ESP32 JSON output and skips info banners', () => {
   assert.equal(parsed.status, 'WET / WATER');
 });
 
+test('parseSerialLine handles 10kOhm ESP32 pipe-delimited serial table output', () => {
+  assert.equal(parseSerialLine('RawADC | mV   | R_probe        | State        | Moisture'), null);
+  assert.equal(parseSerialLine('-------+------+----------------+--------------+---------'), null);
+
+  const dry = parseSerialLine('  4095 | 3298 | > 1 MOhm       | DRY / AIR    |   0 %');
+  assert.ok(dry);
+  assert.equal(dry.raw, 4095);
+  assert.equal(dry.mv, 3298);
+  assert.equal(dry.rProbe, 10000000);
+  assert.equal(dry.status, 'DRY / AIR');
+  assert.equal(dry.moisturePercent, 0);
+
+  const damp = parseSerialLine('  3410 | 2750 |  50.00 kOhm    | DAMP / TOUCH |  43 %');
+  assert.ok(damp);
+  assert.equal(damp.rProbe, 50000);
+  assert.equal(damp.status, 'DAMP / TOUCH');
+  assert.equal(damp.moisturePercent, 43);
+
+  const wet = parseSerialLine('  1120 |  850 |   347.1 Ohm    | WET / WATER  | 100 %');
+  assert.ok(wet);
+  assert.equal(wet.rProbe, 347.1);
+  assert.equal(wet.status, 'WET / WATER');
+  assert.equal(wet.moisturePercent, 100);
+});
+
 test('SQLite db persists readings and creates state-change alerts', () => {
   const db = createDatabase(':memory:');
   const dry = normalizeTelemetry({ raw: 4095, mv: 3120 });

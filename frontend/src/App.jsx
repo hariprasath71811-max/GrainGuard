@@ -49,6 +49,8 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
 
   const [settings, setSettings] = useState(() => loadSavedSettings() || DEFAULT_SETTINGS);
+  const [batchStats, setBatchStats] = useState({ totalBags: 0, wetBags: 0, avgMoisture: 0, peakMoisture: 0 });
+  const [batchBanner, setBatchBanner] = useState('');
 
   const [comPorts, setComPorts] = useState([]);
   const [selectedPort, setSelectedPort] = useState('');
@@ -103,6 +105,7 @@ export default function App() {
             setReadings((msg.data.readings || []).slice(-MAX_POINTS));
             setAlerts(msg.data.alerts || []);
             if (msg.data.serial) setSerialState(msg.data.serial);
+            if (msg.data.batchStats) setBatchStats(msg.data.batchStats);
 
             const localSaved = loadSavedSettings();
             if (localSaved) {
@@ -133,6 +136,15 @@ export default function App() {
             persistSettingsLocally(msg.data);
           } else if (msg.type === 'serial_status') {
             setSerialState(msg.data);
+          } else if (msg.type === 'batch_stats') {
+            setBatchStats(msg.data);
+            if ((msg.data?.totalBags ?? 0) > 0) {
+              setBatchBanner(`Bag #${msg.data.totalBags} counted!`);
+            } else {
+              setBatchBanner('Batch count reset to 0');
+            }
+          } else if (msg.type === 'batch_review_sent') {
+            setBatchBanner(msg.data?.message || 'Sent Telegram Batch Summary!');
           }
         } catch {
           // Ignore invalid frame
@@ -231,6 +243,49 @@ export default function App() {
     window.location.href = '/api/readings/export.csv';
   }
 
+  async function handleCountBag() {
+    const res = await fetch('/api/bag-count', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        moisturePercent: latest?.moisturePercent ?? 0,
+        status: latest?.status ?? 'DRY / AIR',
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.batchStats) setBatchStats(data.batchStats);
+    }
+  }
+
+  async function handleResetBags() {
+    const res = await fetch('/api/batch-reset', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.batchStats) setBatchStats(data.batchStats);
+    }
+  }
+
+  async function handleSendBatchSummary() {
+    const res = await fetch('/api/batch-review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        crop: settings?.grainCrop,
+        totalBags: batchStats?.totalBags ?? 0,
+        wetBags: batchStats?.wetBags ?? 0,
+        temperature: latest?.temperature ?? null,
+        humidity: latest?.humidity ?? null,
+        moisture:
+          (batchStats?.peakMoisture ?? 0) > 0
+            ? batchStats.peakMoisture
+            : latest?.moisturePercent ?? 0,
+        status: latest?.status ?? 'DRY / AIR',
+      }),
+    });
+    return res.json();
+  }
+
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -243,7 +298,8 @@ export default function App() {
   );
 
   const isProbeConnected = Boolean(
-    serialState.connected || (wsConnected && isRecentReading)
+    serialState.connected ||
+      (wsConnected && isRecentReading && latest?.source !== 'simulator')
   );
 
   return (
@@ -264,6 +320,9 @@ export default function App() {
           latest={latest}
           readings={readings}
           settings={settings}
+          batchStats={batchStats}
+          batchBanner={batchBanner}
+          onSetBatchBanner={setBatchBanner}
           serialState={serialState}
           comPorts={comPorts}
           selectedPort={selectedPort}
@@ -273,6 +332,9 @@ export default function App() {
           onSimulate={handleSimulate}
           onToggleMode={handleToggleMode}
           onAlertControl={handleAlertControl}
+          onCountBag={handleCountBag}
+          onResetBags={handleResetBags}
+          onSendBatchSummary={handleSendBatchSummary}
           isProbeConnected={isProbeConnected}
         />
       )}

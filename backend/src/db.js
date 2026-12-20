@@ -22,6 +22,9 @@ export function createDatabase(dbPath) {
       moisture_percent REAL NOT NULL,
       status TEXT NOT NULL,
       spoilage_risk TEXT NOT NULL,
+      temperature REAL,
+      humidity REAL,
+      bag_count INTEGER,
       source TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
@@ -42,12 +45,37 @@ export function createDatabase(dbPath) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS batch_stats (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      total_bags INTEGER NOT NULL DEFAULT 0,
+      wet_bags INTEGER NOT NULL DEFAULT 0,
+      moisture_sum REAL NOT NULL DEFAULT 0,
+      moisture_samples INTEGER NOT NULL DEFAULT 0,
+      peak_moisture REAL NOT NULL DEFAULT 0
+    );
+
+    INSERT OR IGNORE INTO batch_stats (id, total_bags, wet_bags, moisture_sum, moisture_samples, peak_moisture)
+    VALUES (1, 0, 0, 0, 0, 0);
   `);
+
+  const existingCols = new Set(
+    db.prepare('PRAGMA table_info(readings)').all().map((c) => c.name)
+  );
+  if (!existingCols.has('temperature')) {
+    db.exec('ALTER TABLE readings ADD COLUMN temperature REAL');
+  }
+  if (!existingCols.has('humidity')) {
+    db.exec('ALTER TABLE readings ADD COLUMN humidity REAL');
+  }
+  if (!existingCols.has('bag_count')) {
+    db.exec('ALTER TABLE readings ADD COLUMN bag_count INTEGER');
+  }
 
   const insertReadingStmt = db.prepare(`
     INSERT INTO readings (
-      device_id, raw, mv, r_probe, moisture_percent, status, spoilage_risk, source, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      device_id, raw, mv, r_probe, moisture_percent, status, spoilage_risk, temperature, humidity, bag_count, source, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const insertAlertStmt = db.prepare(`
@@ -65,6 +93,9 @@ export function createDatabase(dbPath) {
       moisture_percent AS moisturePercent,
       status,
       spoilage_risk AS spoilageRisk,
+      temperature,
+      humidity,
+      bag_count AS bagCount,
       source,
       created_at AS createdAt
     FROM readings
@@ -82,6 +113,9 @@ export function createDatabase(dbPath) {
       moisture_percent AS moisturePercent,
       status,
       spoilage_risk AS spoilageRisk,
+      temperature,
+      humidity,
+      bag_count AS bagCount,
       source,
       created_at AS createdAt
     FROM readings
@@ -199,6 +233,9 @@ export function createDatabase(dbPath) {
       reading.moisturePercent,
       reading.status,
       reading.spoilageRisk,
+      reading.temperature ?? null,
+      reading.humidity ?? null,
+      reading.bagCount ?? null,
       reading.source,
       reading.createdAt
     );
@@ -293,6 +330,59 @@ export function createDatabase(dbPath) {
     clearAlertsStmt.run();
   }
 
+  const selectBatchStatsStmt = db.prepare(`
+    SELECT total_bags AS totalBags, wet_bags AS wetBags, moisture_sum AS moistureSum,
+           moisture_samples AS moistureSamples, peak_moisture AS peakMoisture
+    FROM batch_stats WHERE id = 1
+  `);
+
+  const updateBatchStatsStmt = db.prepare(`
+    UPDATE batch_stats
+    SET total_bags = ?, wet_bags = ?, moisture_sum = ?, moisture_samples = ?, peak_moisture = ?
+    WHERE id = 1
+  `);
+
+  function getBatchStats() {
+    const row = selectBatchStatsStmt.get() || {
+      totalBags: 0,
+      wetBags: 0,
+      moistureSum: 0,
+      moistureSamples: 0,
+      peakMoisture: 0,
+    };
+    const avgMoisture =
+      row.moistureSamples > 0
+        ? Number((row.moistureSum / row.moistureSamples).toFixed(1))
+        : 0;
+    return {
+      totalBags: row.totalBags,
+      wetBags: row.wetBags,
+      avgMoisture,
+      peakMoisture: Number((row.peakMoisture || 0).toFixed(1)),
+    };
+  }
+
+  function recordBagCount({ moisturePercent, status } = {}, settings = getSettings()) {
+    const current = selectBatchStatsStmt.get();
+    const safeLimit = Number(settings?.safeMoistureThreshold) || 14;
+    const moisture = Number.isFinite(Number(moisturePercent)) ? Number(moisturePercent) : 0;
+    const isWet = status === 'WET / WATER' || moisture > safeLimit;
+
+    const nextTotal = current.totalBags + 1;
+    const nextWet = current.wetBags + (isWet ? 1 : 0);
+    const nextSum = current.moistureSum + moisture;
+    const nextSamples = current.moistureSamples + 1;
+    const nextPeak = Math.max(current.peakMoisture || 0, moisture);
+
+    updateBatchStatsStmt.run(nextTotal, nextWet, nextSum, nextSamples, nextPeak);
+    return getBatchStats();
+  }
+
+  function resetBatchStats() {
+    updateBatchStatsStmt.run(0, 0, 0, 0, 0);
+    return getBatchStats();
+  }
+
   function close() {
     db.close();
   }
@@ -306,6 +396,9 @@ export function createDatabase(dbPath) {
     clearAlerts,
     getSettings,
     updateSettings,
+    getBatchStats,
+    recordBagCount,
+    resetBatchStats,
     close,
   };
 }

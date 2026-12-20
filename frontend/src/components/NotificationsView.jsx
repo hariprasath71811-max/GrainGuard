@@ -2,6 +2,42 @@ import React from 'react';
 import { ArrowLeft, Download, Trash2 } from 'lucide-react';
 import { formatNotificationTimestamp } from '../utils/formatters.js';
 
+function getNotificationStyle(alert) {
+  const status = String(alert?.status || '').toUpperCase();
+  const msg = String(alert?.message || '').toUpperCase();
+
+  if (status.includes('WET') || alert?.severity === 'critical' || status === 'ALERT' || status === 'ALERT ACTIVE') {
+    return {
+      borderColor: 'border-l-red-500',
+      badgeText: 'WET',
+      badgeClass: 'border-red-500/40 bg-red-500/15 text-red-400',
+      textClass: 'text-red-200',
+    };
+  }
+  if (status.includes('DAMP') || alert?.severity === 'warning' || status === 'MODERATE') {
+    return {
+      borderColor: 'border-l-yellow-400',
+      badgeText: 'DAMP',
+      badgeClass: 'border-yellow-400/40 bg-yellow-400/15 text-yellow-300',
+      textClass: 'text-yellow-100',
+    };
+  }
+  if (status.includes('DRY') || msg.includes('RETURNED WITHIN SAFE')) {
+    return {
+      borderColor: 'border-l-white',
+      badgeText: 'DRY',
+      badgeClass: 'border-white/30 bg-white/10 text-white',
+      textClass: 'text-white',
+    };
+  }
+  return {
+    borderColor: 'border-l-[#8BAE66]',
+    badgeText: null,
+    badgeClass: '',
+    textClass: 'text-gray-100',
+  };
+}
+
 export default function NotificationsView({
   alerts,
   onBack,
@@ -52,12 +88,7 @@ export default function NotificationsView({
           </div>
         ) : (
           alerts.map((alert) => {
-            const borderColor =
-              alert.severity === 'critical'
-                ? 'border-l-rose-500'
-                : alert.severity === 'warning'
-                ? 'border-l-[#EBD5AB]'
-                : 'border-l-[#8BAE66]';
+            const style = getNotificationStyle(alert);
 
             return (
               <div key={alert.id}>
@@ -65,9 +96,16 @@ export default function NotificationsView({
                   {formatNotificationTimestamp(alert.createdAt)}
                 </p>
                 <div
-                  className={`rounded-xl border border-[#2F392D] border-l-4 ${borderColor} bg-[#222921] px-5 py-4 text-sm text-gray-100`}
+                  className={`flex items-center justify-between gap-3 rounded-xl border border-[#2F392D] border-l-4 ${style.borderColor} bg-[#222921] px-5 py-4 text-sm ${style.textClass}`}
                 >
-                  {alert.message}
+                  <span>{alert.message}</span>
+                  {style.badgeText && (
+                    <span
+                      className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${style.badgeClass}`}
+                    >
+                      {style.badgeText}
+                    </span>
+                  )}
                 </div>
               </div>
             );

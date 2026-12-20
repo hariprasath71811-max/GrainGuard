@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,12 +13,43 @@ import {
   parseSerialLine,
   SENSOR_CONFIG,
 } from './sensorMath.js';
+import { sendTelegramBatchReview } from './telegram.js';
+import { getAirQualityLabel } from './reviewCard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ENV_PATH = path.join(__dirname, '..', '.env');
+
+function loadDotEnv(filePath) {
+  if (!fs.existsSync(filePath)) return;
+  const content = fs.readFileSync(filePath, 'utf8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    let val = line.slice(eqIdx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (process.env[key] === undefined) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadDotEnv(ENV_PATH);
+
 const PORT = Number(process.env.PORT || 4000);
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'grainguard.db');
 
-export function createApp({ dbPath = DB_PATH } = {}) {
+export function createApp({
+  dbPath = DB_PATH,
+  telegramSender = sendTelegramBatchReview,
+} = {}) {
   const app = express();
   app.use(cors());
   app.use(express.json());
@@ -47,13 +79,108 @@ export function createApp({ dbPath = DB_PATH } = {}) {
     return { reading: saved, alert, settings };
   }
 
+  async function processBatchReview(body = {}) {
+    const settings = db.getSettings();
+    const latest = db.getLatestReading();
+    const stats = db.getBatchStats();
+
+    const totalBagsRaw = body.totalBags ?? body.bagCount ?? (stats.totalBags || latest?.bagCount || 0);
+    const totalBags = Number.isFinite(Number(totalBagsRaw))
+      ? Math.max(0, Math.round(Number(totalBagsRaw)))
+      : 0;
+    const wetBagsRaw = body.wetBags ?? stats.wetBags ?? 0;
+    const wetBags = Number.isFinite(Number(wetBagsRaw))
+      ? Math.max(0, Math.round(Number(wetBagsRaw)))
+      : 0;
+
+    const fallbackMoisture =
+      stats.peakMoisture > 0 ? stats.peakMoisture : stats.avgMoisture || latest?.moisturePercent || 0;
+    const rawMoisture = body.moisture ?? body.moisturePercent ?? fallbackMoisture;
+    const moisture = Number.isFinite(Number(rawMoisture))
+      ? Number(Number(rawMoisture).toFixed(1))
+      : 0;
+
+    const review = {
+      crop: String(body.crop || settings.grainCrop || 'Paddy / Rice'),
+      totalBags,
+      bagCount: totalBags,
+      wetBags,
+      temperature:
+        body.temperature !== undefined &&
+        body.temperature !== null &&
+        Number.isFinite(Number(body.temperature))
+          ? Number(Number(body.temperature).toFixed(1))
+          : latest?.temperature ?? null,
+      humidity:
+        body.humidity !== undefined &&
+        body.humidity !== null &&
+        Number.isFinite(Number(body.humidity))
+          ? Number(Number(body.humidity).toFixed(1))
+          : latest?.humidity ?? null,
+      moisture,
+      status: String(body.status || latest?.status || 'DRY / AIR'),
+      createdAt: new Date().toISOString(),
+    };
+
+    const airLabel = getAirQualityLabel(review.humidity);
+    const telegram = await telegramSender(review);
+    const alert = db.addAlert({
+      deviceId: 'Probe 1',
+      status: airLabel.toUpperCase(),
+      moisturePercent: review.moisture,
+      severity: telegram.sent ? 'info' : 'warning',
+      message: telegram.sent
+        ? `[Batch Review] Sent Telegram summary (${review.crop}, ${review.totalBags} bags, ${review.wetBags} wet, Air: ${airLabel}).`
+        : `[Batch Review] Generated summary card (${review.crop}, ${review.totalBags} bags, ${review.wetBags} wet), Telegram skipped: ${telegram.error}`,
+      createdAt: review.createdAt,
+    });
+    broadcast({ type: 'alert', data: alert });
+    broadcast({
+      type: 'batch_review_sent',
+      data: {
+        ok: Boolean(telegram.sent),
+        message: telegram.sent
+          ? 'Sent Telegram Batch Summary!'
+          : telegram.error || 'Summary logged',
+        review,
+      },
+    });
+
+    return { review, telegram, alert };
+  }
+
   let lastSerialConnected = false;
+  let lastSerialBagCount = null;
 
   const serialBridge = createSerialBridge({
     onLine: (line) => {
       const parsed = parseSerialLine(line, db.getSettings());
-      if (parsed) {
-        recordAndBroadcast(parsed);
+      if (!parsed) return;
+      recordAndBroadcast(parsed);
+      if (parsed.event === 'bag_reset') {
+        lastSerialBagCount = 0;
+        const stats = db.resetBatchStats();
+        broadcast({ type: 'batch_stats', data: stats });
+      } else if (
+        parsed.event === 'bag_incremented' ||
+        (parsed.bagCount !== null &&
+          lastSerialBagCount !== null &&
+          parsed.bagCount > lastSerialBagCount)
+      ) {
+        lastSerialBagCount = parsed.bagCount;
+        const stats = db.recordBagCount(parsed, db.getSettings());
+        broadcast({ type: 'batch_stats', data: stats });
+      } else if (parsed.event === 'batch_review') {
+        processBatchReview({
+          temperature: parsed.temperature,
+          humidity: parsed.humidity,
+          status: parsed.status,
+        }).catch((err) => {
+          console.error('Serial batch review failed:', err.message);
+        });
+      }
+      if (parsed.bagCount !== null) {
+        lastSerialBagCount = parsed.bagCount;
       }
     },
     onStatus: (serialState) => {
@@ -91,6 +218,7 @@ export function createApp({ dbPath = DB_PATH } = {}) {
           alerts: db.getAlerts(50),
           serial: serialBridge.getState(),
           settings: db.getSettings(),
+          batchStats: db.getBatchStats(),
           presets: GRAIN_PRESETS,
           config: SENSOR_CONFIG,
         },
@@ -103,10 +231,31 @@ export function createApp({ dbPath = DB_PATH } = {}) {
       ok: true,
       config: SENSOR_CONFIG,
       settings: db.getSettings(),
+      batchStats: db.getBatchStats(),
       presets: GRAIN_PRESETS,
       serial: serialBridge.getState(),
       latest: db.getLatestReading(),
     });
+  });
+
+  app.post('/api/bag-count', (req, res) => {
+    const latest = db.getLatestReading();
+    const stats = db.recordBagCount(
+      {
+        bagCount: req.body?.bagCount,
+        moisturePercent: req.body?.moisturePercent ?? latest?.moisturePercent ?? 0,
+        status: req.body?.status ?? latest?.status ?? 'DRY / AIR',
+      },
+      db.getSettings()
+    );
+    broadcast({ type: 'batch_stats', data: stats });
+    res.status(200).json({ ok: true, batchStats: stats });
+  });
+
+  app.post('/api/batch-reset', (_req, res) => {
+    const stats = db.resetBatchStats();
+    broadcast({ type: 'batch_stats', data: stats });
+    res.status(200).json({ ok: true, batchStats: stats });
   });
 
   app.get('/api/settings', (_req, res) => {
@@ -156,6 +305,19 @@ export function createApp({ dbPath = DB_PATH } = {}) {
     res.json({ ok: true, settings: updated, alert });
   });
 
+  app.post('/api/batch-review', async (req, res) => {
+    try {
+      const result = await processBatchReview(req.body || {});
+      const statusCode = result.telegram?.ok ? 200 : 400;
+      res.status(statusCode).json({
+        ok: Boolean(result.telegram?.ok),
+        ...result,
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err.message });
+    }
+  });
+
   app.get('/api/readings', (req, res) => {
     const limit = Number(req.query.limit || 120);
     res.json({
@@ -167,7 +329,8 @@ export function createApp({ dbPath = DB_PATH } = {}) {
   app.get('/api/readings/export.csv', (req, res) => {
     const limit = Number(req.query.limit || 500);
     const rows = db.getRecentReadings(limit);
-    const header = 'id,createdAt,deviceId,raw,mv,rProbe,moisturePercent,status,spoilageRisk,source';
+    const header =
+      'id,createdAt,deviceId,raw,mv,rProbe,moisturePercent,status,spoilageRisk,temperature,humidity,bagCount,source';
     const csvRows = rows.map((r) =>
       [
         r.id,
@@ -179,6 +342,9 @@ export function createApp({ dbPath = DB_PATH } = {}) {
         r.moisturePercent,
         `"${r.status}"`,
         r.spoilageRisk,
+        r.temperature ?? '',
+        r.humidity ?? '',
+        r.bagCount ?? '',
         r.source,
       ].join(',')
     );
@@ -205,7 +371,7 @@ export function createApp({ dbPath = DB_PATH } = {}) {
       res.status(201).json({
         ok: true,
         ...result,
-        sampleIntervalMs: 300,
+        sampleIntervalMs: 2000,
       });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
@@ -245,11 +411,32 @@ export function createApp({ dbPath = DB_PATH } = {}) {
     const mode = String(req.body?.mode || 'DAMP').toUpperCase();
     let sample;
     if (mode === 'DRY') {
-      sample = { raw: 4095, mv: 3140.0, deviceId: 'sim-esp32' };
+      sample = {
+        raw: 4095,
+        mv: 3140.0,
+        temperature: 24.5,
+        humidity: 46.0,
+        bagCount: 12,
+        deviceId: 'sim-esp8266',
+      };
     } else if (mode === 'WET') {
-      sample = { raw: 1620, mv: 1350.0, deviceId: 'sim-esp32' };
+      sample = {
+        raw: 1620,
+        mv: 1350.0,
+        temperature: 31.2,
+        humidity: 82.0,
+        bagCount: 12,
+        deviceId: 'sim-esp8266',
+      };
     } else {
-      sample = { raw: 3320, mv: 2780.0, deviceId: 'sim-esp32' };
+      sample = {
+        raw: 3320,
+        mv: 2780.0,
+        temperature: 27.4,
+        humidity: 63.0,
+        bagCount: 12,
+        deviceId: 'sim-esp8266',
+      };
     }
     const normalized = normalizeTelemetry(sample, 'simulator', db.getSettings());
     const result = recordAndBroadcast(normalized);

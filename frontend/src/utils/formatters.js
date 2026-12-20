@@ -1,8 +1,8 @@
 import { getCropThresholds } from './cropPresets.ts';
 
-export function formatResistance(rProbe, mv, openMv = 3000) {
-  if (mv >= openMv || !Number.isFinite(rProbe) || rProbe <= 0) {
-    return { text: '> 100 kΩ (OPEN)', short: '> 100', unit: 'kΩ' };
+export function formatResistance(rProbe, _mv, _openMv = 3000) {
+  if (!Number.isFinite(rProbe) || rProbe <= 0 || rProbe >= 1000000) {
+    return { text: '> 1 MΩ (OPEN)', short: '> 1', unit: 'MΩ' };
   }
   if (rProbe >= 1000) {
     const kVal = (rProbe / 1000).toFixed(2);

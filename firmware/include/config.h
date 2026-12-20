@@ -1,44 +1,61 @@
 #pragma once
 
+#include <Arduino.h>
 #include <stdint.h>
 
 // ============================================================================
-// GrainGuard - Verified Hardware & Sensor Readout Configuration
-// Target: DOIT ESP32 DEVKIT V1 (30-pin)
+// GrainGuard - DOIT ESP32 DEVKIT V1 Hardware & Sensor Configuration
 //
 // Verified Breadboard Wiring:
-//   Sensor       : Direct 2-pin HW-080 resistive fork probe (no LM393 board)
-//   GPIO 32      : DRIVE_PIN -> Leg 1 of 4.7 kOhm (4700 Ohm) reference resistor
-//   GPIO 34      : SENSE_PIN (ADC1_CH6) -> Leg 2 of 4.7 kOhm resistor + Probe Pin 1 (blue wire)
-//   GND          : Directly connected to Probe Pin 2 (purple wire)
+//   - Power Rails : 3V3 -> Top inner rail (+), GND -> Top outer rail (-)
+//                   (bridge left & right halves of top '-' rail across Row 30)
+//   - HW-080 Probe: D32 (GPIO 32) -> 47 kOhm resistor -> Row 21 (D34 + Probe Pin 1)
+//                   Probe Pin 2 -> GND (-)
+//   - DHT11 Sensor: '+' -> 3V3 (+), '-' -> GND (-), 'OUT' -> D4 (GPIO 4)
+//   - Red LED     : D25 (GPIO 25) -> 220 Ohm resistor -> LED (+) -> LED (-) -> GND
+//   - Button 1    : D18 (GPIO 18) <-> GND (Bag Counter button, INPUT_PULLUP)
+//   - Button 2    : D19 (GPIO 19) <-> GND (Telegram Batch Review button, INPUT_PULLUP)
 // ============================================================================
 
-// --- Pin Assignment (ADC1 only; safe alongside Wi-Fi) ---
-constexpr uint8_t DRIVE_PIN = 32;  // GPIO 32: Pulsed excitation (INPUT High-Z when idle)
-constexpr uint8_t SENSE_PIN = 34;  // GPIO 34: Input-only ADC1_CH6 divider junction
+// --- Pin Assignments (Verified physical ESP32 pins) ---
+constexpr uint8_t DRIVE_PIN      = 32;  // GPIO 32 (D32): Pulsed 3.3V excitation -> 47 kOhm
+constexpr uint8_t SENSE_PIN      = 34;  // GPIO 34 (D34): Input-only ADC1_CH6 divider junction
+constexpr uint8_t PIN_DHT        = 4;   // GPIO 4  (D4) : DHT11 OUT pin (Air Quality & Temp)
+constexpr uint8_t PIN_LED_WARN   = 25;  // GPIO 25 (D25): Red spoilage warning LED
+constexpr uint8_t PIN_BTN_BAG    = 18;  // GPIO 18 (D18): Bag counter push button (active LOW)
+constexpr uint8_t PIN_BTN_REVIEW = 19;  // GPIO 19 (D19): Telegram batch review button (active LOW)
 
-// --- Verified Voltage Divider & ADC Constants ---
-constexpr float R_REF_OHMS = 4700.0f;   // 4.7 kOhm reference resistor (MUST be 4700.0f)
+#define DHT_TYPE DHT11
+
+// --- ESP32 12-bit ADC1 & Low-Side Probe Voltage Divider Constants ---
+// Topology: D32 (3.3V pulsed) -> 47 kOhm -> D34 (ADC1) + Probe Pin 1 | Probe Pin 2 -> GND
+// Dry/Open air reads ~3134 mV on ESP32 ADC_11db (>= OPEN_MV = 3000 mV => 0% DRY / AIR).
+constexpr float R_REF_OHMS = 47000.0f;  // 47 kOhm (Yellow-Violet-Black-Red-Brown)
 constexpr float DRIVE_MV   = 3300.0f;   // 3.3V GPIO drive voltage
 constexpr float OPEN_MV    = 3000.0f;   // >= 3000 mV indicates open circuit / dry air
 
-// --- Pulsed Excitation Timing (Anti-Corrosion) ---
-constexpr uint32_t SAMPLE_INTERVAL_MS = 300;  // Measurement burst interval (300 ms)
-constexpr uint16_t SETTLE_MS          = 2;    // Settle time after DRIVE_PIN HIGH
-constexpr uint8_t  SAMPLE_COUNT       = 16;   // ADC samples per burst
-constexpr uint16_t SAMPLE_SPACING_US  = 100;  // Spacing between burst samples (100 us)
+// --- Pulsed Sampling & Debounce Timing ---
+constexpr uint32_t PROBE_INTERVAL_MS = 500;   // Fast 0.5s probe updates for live response
+constexpr uint32_t DHT_INTERVAL_MS   = 2500;  // Safe >= 2s polling interval for DHT11
+constexpr uint16_t SETTLE_MS         = 8;     // Settle time after DRIVE_PIN HIGH
+constexpr uint8_t  SAMPLE_COUNT      = 16;    // Averaged ADC1 samples per burst
+constexpr uint16_t SAMPLE_SPACING_US = 100;   // Microseconds between burst samples
+constexpr uint32_t DEBOUNCE_MS       = 15;    // Fast push button debounce window
 
-// --- Classification & Logarithmic Moisture Calibration ---
-constexpr float SUBMERGED_OHMS = 1000.0f;    // <= 1 kOhm maps to 100% moisture
-constexpr float WET_OHMS       = 10000.0f;   // < 10 kOhm => "WET / WATER"
-constexpr float DAMP_OHMS      = 100000.0f;  // 10 kOhm..100 kOhm => "DAMP / TOUCH"; >= 100 kOhm => "DRY / AIR"
+// --- Moisture Classification & LED Alert Threshold (Calibrated for 47 kOhm) ---
+constexpr float SUBMERGED_OHMS          = 2000.0f;    // <= 2 kOhm   => 100%
+constexpr float WET_OHMS                = 25000.0f;   // < 25 kOhm   => "WET / WATER"
+constexpr float DAMP_OHMS               = 400000.0f;  // 25k..400k   => "DAMP / TOUCH"; >= 400k => "DRY / AIR"
+constexpr float SAFE_MOISTURE_THRESHOLD = 14.0f;      // Active warning LED threshold (%)
 
-// --- Optional Wi-Fi Telemetry (Set ENABLE_WIFI to 1 to POST to backend) ---
+// --- Wi-Fi & Backend Endpoints (Optional; USB Serial works with ENABLE_WIFI 0) ---
 #define ENABLE_WIFI 0
-constexpr char WIFI_SSID[]     = "YOUR_WIFI_SSID";
-constexpr char WIFI_PASSWORD[] = "YOUR_WIFI_PASSWORD";
-constexpr char SERVER_URL[]    = "http://192.168.1.100:4000/api/telemetry";
-constexpr char DEVICE_ID[]     = "grainguard-esp32-01";
+constexpr char WIFI_SSID[]        = "YOUR_WIFI_SSID";
+constexpr char WIFI_PASSWORD[]    = "YOUR_WIFI_PASSWORD";
+constexpr char SERVER_URL[]       = "http://192.168.1.100:4000/api/telemetry";
+constexpr char BATCH_REVIEW_URL[] = "http://192.168.1.100:4000/api/batch-review";
+constexpr char DEVICE_ID[]        = "grainguard-esp32-01";
+constexpr char DEFAULT_CROP[]     = "Paddy / Rice";
 
 struct ProbeReading {
     uint16_t raw;
@@ -47,4 +64,7 @@ struct ProbeReading {
     float moisturePercent;
     const char* status;
     bool isOpen;
+    float temperature;
+    float humidity;
+    bool dhtValid;
 };

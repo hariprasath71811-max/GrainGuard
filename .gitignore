@@ -14,7 +14,7 @@ firmware/.pio/
 
 # Ignore environment variables
 .env
-.env.*
+!.env.example
 
 # Ignore log files
 *.log
