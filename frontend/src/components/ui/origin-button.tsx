@@ -47,10 +47,10 @@ export const OriginButton = ({
         onMouseLeave?.(e);
       }}
       className={cn(
-        "relative overflow-hidden rounded-xl border px-3.5 py-2.5 text-left transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8BAE66]/60",
+        "group relative overflow-hidden rounded-xl border px-3.5 py-2.5 text-left transition-all duration-200 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8BAE66]/60",
         active
-          ? "border-[#8BAE66] bg-[#628141]/25 text-white shadow-[0_0_16px_rgba(139,174,102,0.22)]"
-          : "border-[#2F392D] bg-[#161B15] text-gray-300 hover:border-[#8BAE66]/60 hover:text-white",
+          ? "border-[#8BAE66] bg-[#628141]/30 text-white ring-1 ring-[#8BAE66]/55 shadow-[0_0_16px_rgba(139,174,102,0.26)]"
+          : "border-[#2F392D] bg-[#161B15] text-gray-300 hover:border-[#8BAE66]/80 hover:text-white",
         className
       )}
       {...props}
@@ -62,14 +62,17 @@ export const OriginButton = ({
           scale: hovered ? 1 : 0,
           opacity: hovered ? 1 : 0,
         }}
-        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.2, ease: "easeOut" }}
         style={{
           left: origin.x - origin.radius,
           top: origin.y - origin.radius,
           width: origin.radius * 2,
           height: origin.radius * 2,
         }}
-        className="pointer-events-none absolute rounded-full bg-[#628141]/25"
+        className={cn(
+          "pointer-events-none absolute rounded-full",
+          active ? "bg-[#628141]/25" : "bg-[#4a5d34]"
+        )}
       />
       <span className="relative z-10 flex w-full items-center justify-between gap-2">
         {children}

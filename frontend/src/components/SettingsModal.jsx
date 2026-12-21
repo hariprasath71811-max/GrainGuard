@@ -115,19 +115,21 @@ export default function SettingsModal({ open, settings, onClose, onSave }) {
                     active={isSelected}
                     onClick={() => handleCropChange(spec.id)}
                   >
-                    <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                    <span className="inline-flex items-center gap-2 text-xs font-semibold transition-colors duration-200 ease-out">
                       <Icon
-                        className={`h-4 w-4 ${
-                          isSelected ? 'text-[#8BAE66]' : 'text-gray-400'
+                        className={`h-4 w-4 transition-colors duration-200 ease-out ${
+                          isSelected
+                            ? 'text-[#8BAE66]'
+                            : 'text-gray-400 group-hover:text-white'
                         }`}
                       />
                       {spec.label}
                     </span>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold transition-colors duration-200 ease-out ${
                         isSelected
                           ? 'bg-[#628141] text-white'
-                          : 'bg-[#222921] text-gray-400'
+                          : 'bg-[#222921] text-gray-400 group-hover:bg-white/20 group-hover:text-white'
                       }`}
                     >
                       {badgeText}
