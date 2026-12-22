@@ -24,21 +24,21 @@ const FEATURE_ITEMS = [
   {
     id: "telemetry",
     title: "Live Telemetry",
-    description: "Real-time 300 ms pulsed ADC, resistance & moisture monitoring.",
+    description: "0.01s anti-corrosion pulsed ESP32 probe, DHT11 & insect risk.",
     icon: Activity,
     action: "dashboard",
   },
   {
     id: "calibration",
     title: "Moisture Calibration",
-    description: "Crop-specific safe limits & 4.7 kΩ voltage divider tuning.",
+    description: "Crop-specific limits (Paddy 14%, Wheat 12%, Maize 13%, Pulses 11%).",
     icon: Sliders,
     action: "settings",
   },
   {
     id: "alerts",
     title: "Telegram Alerts",
-    description: "Automated spoilage threshold logs, alerts & CSV batch exports.",
+    description: "One-tap PNG batch audit card, lot sampling logs & CSV exports.",
     icon: Send,
     action: "notifications",
   },
@@ -135,6 +135,21 @@ export default function NavigationMenu4({
                 >
                   Dashboard
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate("hardware");
+                    setMobileOpen(false);
+                  }}
+                  className={cn(
+                    "rounded-lg px-3 py-2 text-left text-sm font-medium transition",
+                    activePage === "hardware"
+                      ? "bg-[#628141]/25 text-[#8BAE66]"
+                      : "text-gray-200 hover:bg-[#1B211A]"
+                  )}
+                >
+                  Hardware
+                </button>
 
                 <div className="my-1 border-t border-[#2F392D] pt-2">
                   <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
@@ -204,6 +219,21 @@ export default function NavigationMenu4({
                     )}
                   >
                     Dashboard
+                  </button>
+                </NavigationMenuLink>
+              </NavigationMenuItem>
+
+              <NavigationMenuItem>
+                <NavigationMenuLink asChild>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("hardware")}
+                    className={cn(
+                      navigationMenuTriggerStyle(),
+                      activePage === "hardware" && "text-[#8BAE66]"
+                    )}
+                  >
+                    Hardware
                   </button>
                 </NavigationMenuLink>
               </NavigationMenuItem>

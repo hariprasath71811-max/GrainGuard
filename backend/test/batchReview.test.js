@@ -5,6 +5,7 @@ import {
   generateReviewCardPng,
   getAirQualityLabel,
 } from '../src/reviewCard.js';
+import { classifyInsectOccurrence } from '../src/sensorMath.js';
 import { sendTelegramBatchReview } from '../src/telegram.js';
 import { createApp } from '../src/server.js';
 
@@ -17,6 +18,21 @@ test('getAirQualityLabel maps percentages to Good, Moderate, and Alert', () => {
   assert.equal(getAirQualityLabel(15), 'Alert');
 });
 
+test('classifyInsectOccurrence evaluates moisture, temp, and RH risk levels', () => {
+  assert.equal(
+    classifyInsectOccurrence({ moisturePercent: 10, temperature: 20, humidity: 50, safeThreshold: 14 }).level,
+    'Low'
+  );
+  assert.equal(
+    classifyInsectOccurrence({ moisturePercent: 10, temperature: 29, humidity: 80, safeThreshold: 14 }).level,
+    'Moderate'
+  );
+  assert.equal(
+    classifyInsectOccurrence({ moisturePercent: 22, temperature: 29, humidity: 80, safeThreshold: 14 }).level,
+    'High'
+  );
+});
+
 test('generateReviewCardPng renders valid PNG bytes and compact caption text', () => {
   const sample = {
     crop: 'Wheat',
@@ -25,6 +41,7 @@ test('generateReviewCardPng renders valid PNG bytes and compact caption text', (
     temperature: 24.5,
     humidity: 58.0,
     moisture: 18.2,
+    safeThreshold: 12,
     status: 'DAMP / TOUCH',
   };
 
@@ -37,12 +54,17 @@ test('generateReviewCardPng renders valid PNG bytes and compact caption text', (
       'Bags: 12 (3 wet)',
       'Temp: 24.5°C',
       'Air: Moderate',
+      'Insect Risk: Moderate',
     ].join('\n')
   );
 
-  const dryText = formatBatchReviewText({ ...sample, wetBags: 0, humidity: 78 });
+  const highText = formatBatchReviewText({ ...sample, temperature: 29.0, humidity: 78.0 });
+  assert.ok(highText.includes('Insect Risk: High'));
+
+  const dryText = formatBatchReviewText({ ...sample, wetBags: 0, moisture: 10, temperature: 21, humidity: 78 });
   assert.ok(dryText.includes('Bags: 12 (All dry)'));
   assert.ok(dryText.includes('Air: Good'));
+  assert.ok(dryText.includes('Insect Risk: Low'));
 
   const png = generateReviewCardPng(sample);
   assert.ok(Buffer.isBuffer(png));
@@ -90,7 +112,7 @@ test('sendTelegramBatchReview sends single /sendPhoto multipart with caption', a
   assert.ok(calls[0].init.body.get('photo'));
 });
 
-test('Counting bags updates state without Telegram; /api/batch-review sends summary once', async () => {
+test('Count button adds +1 Total Bag; Wet Bag counts once per bag on threshold reach', async () => {
   const sentReviews = [];
   const { server, shutdown } = createApp({
     dbPath: ':memory:',
@@ -103,28 +125,64 @@ test('Counting bags updates state without Telegram; /api/batch-review sends summ
   await new Promise((resolve) => server.listen(0, resolve));
   const { port } = server.address();
 
+  const postReading = (raw, mv) =>
+    fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ raw, mv }),
+    }).then((r) => r.json());
+
+  const pressCountButton = () =>
+    fetch(`http://127.0.0.1:${port}/api/bag-count`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ moisturePercent: 0, status: 'DRY / AIR' }),
+    }).then((r) => r.json());
+
   try {
-    // Bag 1: dry
-    const b1 = await fetch(`http://127.0.0.1:${port}/api/bag-count`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ moisturePercent: 10.2, status: 'DRY / AIR' }),
-    });
-    assert.equal(b1.status, 200);
+    // 1. Press Count Button for Bag #1 -> Total=1, Wet=0
+    const b1 = await pressCountButton();
+    assert.equal(b1.batchStats.totalBags, 1);
+    assert.equal(b1.batchStats.wetBags, 0);
     assert.equal(sentReviews.length, 0);
 
-    // Bag 2: wet
-    const b2 = await fetch(`http://127.0.0.1:${port}/api/bag-count`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ moisturePercent: 28.4, status: 'DAMP / TOUCH' }),
-    });
-    const b2Json = await b2.json();
-    assert.equal(b2Json.batchStats.totalBags, 2);
-    assert.equal(b2Json.batchStats.wetBags, 1);
+    // 2. Dip probe above threshold -> Wet=1 immediately, Total stays 1
+    const w1 = await postReading(1800, 1500);
+    assert.equal(w1.batchStats.totalBags, 1);
+    assert.equal(w1.batchStats.wetBags, 1);
+
+    // 3. Take probe out & dip back in without pressing button -> still Total=1, Wet=1
+    await postReading(4095, 3140);
+    const w1Again = await postReading(1800, 1500);
+    assert.equal(w1Again.batchStats, null);
+
+    // 4. Press Count Button for Bag #2 -> Total=2 ONLY, Wet stays 1
+    await postReading(4095, 3140);
+    const b2 = await pressCountButton();
+    assert.equal(b2.batchStats.totalBags, 2);
+    assert.equal(b2.batchStats.wetBags, 1);
+
+    // 5. Bag #2 stays dry, press Count Button for Bag #3 -> Total=3, Wet=1
+    const b3 = await pressCountButton();
+    assert.equal(b3.batchStats.totalBags, 3);
+    assert.equal(b3.batchStats.wetBags, 1);
+
+    // 6. Dip Bag #3 above threshold -> Wet=2, Total=3
+    const w3 = await postReading(1800, 1500);
+    assert.equal(w3.batchStats.totalBags, 3);
+    assert.equal(w3.batchStats.wetBags, 2);
     assert.equal(sentReviews.length, 0);
 
-    // Dedicated batch review trigger sends ONE summary
+    // 7. Configure Lot Sampling (500 bags -> 23 sample target) and send ONE summary
+    const cfgRes = await fetch(`http://127.0.0.1:${port}/api/batch-config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lotName: 'Lot #B-12', lotSize: 500, inspectionMode: 'SAMPLE' }),
+    }).then((r) => r.json());
+    assert.equal(cfgRes.batchStats.lotName, 'Lot #B-12');
+    assert.equal(cfgRes.batchStats.lotSize, 500);
+    assert.equal(cfgRes.batchStats.recommendedSample, 23);
+
     const res = await fetch(`http://127.0.0.1:${port}/api/batch-review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -140,13 +198,14 @@ test('Counting bags updates state without Telegram; /api/batch-review sends summ
     assert.equal(json.ok, true);
     assert.equal(sentReviews.length, 1);
     assert.equal(sentReviews[0].crop, 'Pulses');
-    assert.equal(sentReviews[0].totalBags, 2);
-    assert.equal(sentReviews[0].wetBags, 1);
+    assert.equal(sentReviews[0].totalBags, 3);
+    assert.equal(sentReviews[0].wetBags, 2);
+    assert.equal(sentReviews[0].lotName, 'Lot #B-12');
+    assert.equal(sentReviews[0].lotSize, 500);
 
     const alertsRes = await fetch(`http://127.0.0.1:${port}/api/alerts`);
     const alertsJson = await alertsRes.json();
-    assert.equal(alertsJson.alerts.length, 1);
-    assert.ok(alertsJson.alerts[0].message.includes('[Batch Review]'));
+    assert.ok(alertsJson.alerts.some((a) => a.message.includes('[Batch Review]')));
   } finally {
     shutdown();
     await new Promise((resolve) => server.close(resolve));

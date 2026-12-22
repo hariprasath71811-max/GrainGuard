@@ -93,6 +93,55 @@ export function classifySpoilageRisk(
   return 'Optimal';
 }
 
+export function classifyInsectOccurrence({
+  moisturePercent = 0,
+  temperature = null,
+  humidity = null,
+  safeThreshold = 14,
+} = {}) {
+  const moisture = Number.isFinite(Number(moisturePercent)) ? Number(moisturePercent) : 0;
+  const limit = Number.isFinite(Number(safeThreshold)) ? Number(safeThreshold) : 14;
+  const hasTemp =
+    temperature !== null && temperature !== undefined && Number.isFinite(Number(temperature));
+  const hasHum =
+    humidity !== null && humidity !== undefined && Number.isFinite(Number(humidity));
+  const temp = hasTemp ? Number(temperature) : null;
+  const hum = hasHum ? Number(humidity) : null;
+
+  const moistureExceeded = moisture > limit;
+  const warmInsectZone = temp !== null && temp >= 25 && temp <= 35;
+  const humidAir = hum !== null && hum >= 65;
+
+  if (
+    (moistureExceeded && warmInsectZone) ||
+    (moisture > limit + 2.5 && (!hasTemp || temp >= 22) && (!hasHum || hum >= 60))
+  ) {
+    return {
+      level: 'High',
+      reason: warmInsectZone
+        ? 'High moisture & warm breeding zone (25-35°C)'
+        : 'Excess moisture favors rapid pest & mold growth',
+    };
+  }
+
+  if (moistureExceeded || (warmInsectZone && humidAir)) {
+    return {
+      level: 'Moderate',
+      reason: moistureExceeded
+        ? 'Moisture above safe limit — monitor for pests'
+        : 'Warm & humid air (25-35°C, ≥65% RH) favors insects',
+    };
+  }
+
+  return {
+    level: 'Low',
+    reason:
+      hasTemp && hasHum
+        ? 'Cool/dry storage limits insect breeding'
+        : 'Safe moisture limit maintained',
+  };
+}
+
 export function normalizeTelemetry(input, source = 'http', settings = DEFAULT_SETTINGS) {
   if (!input || typeof input !== 'object') {
     throw new Error('Telemetry payload must be a JSON object');
@@ -147,6 +196,18 @@ export function normalizeTelemetry(input, source = 'http', settings = DEFAULT_SE
       safeThreshold,
       settings?.grainCrop || 'Paddy / Rice'
     ),
+    insectOccurrence: classifyInsectOccurrence({
+      moisturePercent,
+      temperature:
+        input.temperature !== undefined && Number.isFinite(Number(input.temperature))
+          ? Number(Number(input.temperature).toFixed(1))
+          : null,
+      humidity:
+        input.humidity !== undefined && Number.isFinite(Number(input.humidity))
+          ? Number(Number(input.humidity).toFixed(1))
+          : null,
+      safeThreshold,
+    }),
     temperature:
       input.temperature !== undefined && Number.isFinite(Number(input.temperature))
         ? Number(Number(input.temperature).toFixed(1))

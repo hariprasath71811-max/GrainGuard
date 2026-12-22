@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Bug,
   CheckCircle2,
   Droplets,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   formatResistance,
   formatTime,
   getConditionSummary,
+  getInsectOccurrenceSummary,
 } from '../utils/formatters.js';
 
 function AnimatedCounter({ value, className, badgeClassName = 'text-[#8BAE66]' }) {
@@ -127,6 +129,7 @@ export default function DashboardView({
   onAlertControl,
   onCountBag,
   onResetBags,
+  onUpdateBatchConfig,
   onSendBatchSummary,
   isProbeConnected,
 }) {
@@ -168,6 +171,12 @@ export default function DashboardView({
       : `${totalBagsDisplay} bags`;
 
   const condition = getConditionSummary(latest?.status, moisturePct, safeLimit, grainCrop);
+  const insectOccurrence = getInsectOccurrenceSummary(
+    moisturePct,
+    hasTemp ? Number(latest.temperature) : null,
+    hasAirQuality ? airQualityPct : null,
+    safeLimit
+  );
   const resistance = latest
     ? formatResistance(latest.rProbe, latest.mv, settings?.openMv)
     : { text: '—', short: '—', unit: '' };
@@ -252,6 +261,12 @@ export default function DashboardView({
             Batch Count: <strong className="text-white">{bagDisplay}</strong>
           </span>
           <span>
+            Insect Risk:{' '}
+            <strong className={insectOccurrence.badgeClass}>
+              {latest ? insectOccurrence.level : '—'}
+            </strong>
+          </span>
+          <span>
             Last Updated:{' '}
             <strong className="text-white">
               {latest ? formatTime(latest.createdAt) : 'Waiting for telemetry'}
@@ -270,6 +285,9 @@ export default function DashboardView({
                 <p className="text-base font-medium text-gray-100">HW-080 Moisture Probe & DHT11</p>
                 <p className="mt-0.5 text-xs text-gray-400">
                   ESP32 DevKit • Probe (D32/D34 • 47 kΩ) • DHT11 (D4) • LED (D25) • Btns (D18/D19)
+                </p>
+                <p className="mt-1 text-[11px] font-medium text-[#8BAE66]">
+                  Anti-Corrosion Pulse: 10 ms ON / 490 ms OFF (98% idle)
                 </p>
               </div>
               <span
@@ -428,80 +446,188 @@ export default function DashboardView({
                 <span>{bagDisplay}</span>
               </p>
             </div>
+            <div className="col-span-2 border-t border-[#2F392D]/70 pt-3">
+              <span className="inline-flex items-center gap-1.5 text-xs text-gray-400">
+                <Bug className="h-3.5 w-3.5 text-[#EBD5AB]" />
+                Insect Occurrence Risk
+              </span>
+              <p className="mt-0.5 font-semibold text-white">
+                <span className={insectOccurrence.badgeClass}>
+                  {latest ? `${insectOccurrence.level} Risk` : '—'}
+                </span>
+                {latest && (
+                  <span className="ml-2 text-xs font-normal text-gray-400">
+                    • {insectOccurrence.reason}
+                  </span>
+                )}
+              </p>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Live Batch Counter & Telegram Summary Strip */}
-      <section className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#2F392D] bg-[#222921] px-6 py-4">
-        <div className="flex flex-wrap items-center gap-6">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-              Total Bags
-            </p>
-            <AnimatedCounter
-              value={totalBagsDisplay}
-              className="text-white"
-              badgeClassName="text-[#8BAE66]"
-            />
+      {/* Live Batch Counter, 2-Step Lot Sampling & Telegram Summary Strip */}
+      <section className="mb-6 rounded-2xl border border-[#2F392D] bg-[#222921] px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-6">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                Total Bags
+              </p>
+              <AnimatedCounter
+                value={totalBagsDisplay}
+                className="text-white"
+                badgeClassName="text-[#8BAE66]"
+              />
+            </div>
+            <div className="h-10 w-px bg-[#2F392D]" />
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                Wet Bags
+              </p>
+              <AnimatedCounter
+                value={wetBagsCount}
+                className={wetBagsCount > 0 ? 'text-red-400' : 'text-[#8BAE66]'}
+                badgeClassName="text-red-400"
+              />
+            </div>
+            {batchBanner && (
+              <span className="rounded-lg border border-[#2F392D] bg-[#161B15] px-3 py-1.5 text-xs text-[#EBD5AB]">
+                {batchBanner}
+              </span>
+            )}
           </div>
-          <div className="h-10 w-px bg-[#2F392D]" />
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-              Wet Bags
-            </p>
-            <AnimatedCounter
-              value={wetBagsCount}
-              className={wetBagsCount > 0 ? 'text-red-400' : 'text-[#8BAE66]'}
-              badgeClassName="text-red-400"
-            />
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onCountBag}
+              className="rounded-lg border border-[#628141] bg-[#628141]/25 px-4 py-2 text-xs font-bold text-[#8BAE66] transition hover:bg-[#628141] hover:text-white active:scale-95"
+            >
+              + Count Bag
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await onResetBags();
+                onSetBatchBanner?.('Batch count reset to 0');
+              }}
+              className="rounded-lg border border-[#2F392D] bg-[#161B15] px-3.5 py-2 text-xs font-medium text-gray-300 transition hover:border-gray-500 hover:text-white active:scale-95"
+            >
+              Reset
+            </button>
+            <AnimatedButton
+              type="button"
+              variant="primary"
+              onClick={async () => {
+                onSetBatchBanner?.('Sending summary...');
+                try {
+                  const res = await onSendBatchSummary();
+                  onSetBatchBanner?.(
+                    res?.ok
+                      ? 'Sent Telegram Batch Summary!'
+                      : res?.telegram?.error || res?.error || 'Summary logged'
+                  );
+                } catch {
+                  onSetBatchBanner?.('Failed to reach backend');
+                }
+              }}
+              className="h-9 text-xs"
+            >
+              Send Batch Summary
+            </AnimatedButton>
           </div>
-          {batchBanner && (
-            <span className="rounded-lg border border-[#2F392D] bg-[#161B15] px-3 py-1.5 text-xs text-[#EBD5AB]">
-              {batchBanner}
-            </span>
-          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onCountBag}
-            className="rounded-lg border border-[#628141] bg-[#628141]/25 px-4 py-2 text-xs font-bold text-[#8BAE66] transition hover:bg-[#628141] hover:text-white active:scale-95"
-          >
-            + Count Bag
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              await onResetBags();
-              onSetBatchBanner?.('Batch count reset to 0');
-            }}
-            className="rounded-lg border border-[#2F392D] bg-[#161B15] px-3.5 py-2 text-xs font-medium text-gray-300 transition hover:border-gray-500 hover:text-white active:scale-95"
-          >
-            Reset
-          </button>
-          <AnimatedButton
-            type="button"
-            variant="primary"
-            onClick={async () => {
-              onSetBatchBanner?.('Sending summary...');
-              try {
-                const res = await onSendBatchSummary();
-                onSetBatchBanner?.(
-                  res?.ok
-                    ? 'Sent Telegram Batch Summary!'
-                    : res?.telegram?.error || res?.error || 'Summary logged'
-                );
-              } catch {
-                onSetBatchBanner?.('Failed to reach backend');
-              }
-            }}
-            className="h-9 text-xs"
-          >
-            Send Batch Summary
-          </AnimatedButton>
-        </div>
+        {/* 2-Step Warehouse Scaling Bar */}
+        {(() => {
+          const lotSize = batchStats?.lotSize || 100;
+          const lotName = batchStats?.lotName || 'Lot #A-01';
+          const mode = batchStats?.inspectionMode === 'HOTSPOT' ? 'HOTSPOT' : 'SAMPLE';
+          const sampleTarget = batchStats?.recommendedSample || Math.ceil(Math.sqrt(lotSize));
+          const progressPct = Math.min(100, Math.round((totalBagsDisplay / sampleTarget) * 100));
+          const timeSavedPct = Math.max(0, Math.round(((lotSize - sampleTarget) / lotSize) * 100));
+
+          return (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-[#2F392D] pt-3.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-[#2F392D] bg-[#161B15] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateBatchConfig?.({ inspectionMode: 'SAMPLE' })}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      mode === 'SAMPLE'
+                        ? 'bg-[#628141] text-white'
+                        : 'text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    Step 1: Sample Lot
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateBatchConfig?.({ inspectionMode: 'HOTSPOT' })}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      mode === 'HOTSPOT'
+                        ? 'bg-[#628141] text-white'
+                        : 'text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    Step 2: Corner Hotspot Node
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={lotName}
+                  aria-label="Lot or owner name"
+                  onChange={(e) => onUpdateBatchConfig?.({ lotName: e.target.value })}
+                  placeholder="Lot #A-01"
+                  className="w-28 rounded-lg border border-[#2F392D] bg-[#161B15] px-2.5 py-1 text-xs text-white focus:border-[#8BAE66] focus:outline-none"
+                />
+
+                {mode === 'SAMPLE' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-gray-400">Lot Bags:</span>
+                    {[100, 200, 500, 1000].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => onUpdateBatchConfig?.({ lotSize: preset })}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                          lotSize === preset
+                            ? 'border-[#8BAE66] bg-[#628141]/25 text-[#8BAE66]'
+                            : 'border-[#2F392D] bg-[#161B15] text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {mode === 'SAMPLE' ? (
+                <div className="flex flex-1 items-center justify-end gap-3 min-w-[220px]">
+                  <div className="w-32 h-2 overflow-hidden rounded-full bg-[#161B15] border border-[#2F392D]">
+                    <div
+                      className="h-full rounded-full bg-[#8BAE66] transition-all duration-300"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <span className="text-gray-300 whitespace-nowrap">
+                    Sample <strong className="text-white">{totalBagsDisplay}/{sampleTarget}</strong>{' '}
+                    of {lotSize}{' '}
+                    <span className="text-[#8BAE66]">({timeSavedPct}% time saved)</span>
+                  </span>
+                </div>
+              ) : (
+                <span className="text-gray-400">
+                  Fixed bottom-corner stack node — 24/7 automatic spoilage &amp; insect watch
+                </span>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       {/* Row 2: Current Parameters, Operation Mode, Grain Moisture Level (3 Cards) */}

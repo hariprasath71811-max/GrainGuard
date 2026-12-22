@@ -1,9 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Navbar from './components/Navbar.jsx';
 import HomeView from './components/HomeView.jsx';
 import DashboardView from './components/DashboardView.jsx';
 import NotificationsView from './components/NotificationsView.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
+import Hardware from './components/Hardware.jsx';
+
+function getPageFromPath(pathname) {
+  const clean = pathname.replace(/\/+$/, '');
+  if (clean === '/hardware') return 'hardware';
+  if (clean === '/dashboard') return 'dashboard';
+  if (clean === '/notifications') return 'notifications';
+  return 'home';
+}
 
 const MAX_POINTS = 100;
 const SETTINGS_STORAGE_KEY = 'grainguard_settings';
@@ -40,7 +49,9 @@ function persistSettingsLocally(nextSettings) {
 }
 
 export default function App() {
-  const [activePage, setActivePage] = useState('home');
+  const [activePage, setActivePage] = useState(() =>
+    getPageFromPath(window.location.pathname)
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [latest, setLatest] = useState(null);
@@ -49,8 +60,18 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
 
   const [settings, setSettings] = useState(() => loadSavedSettings() || DEFAULT_SETTINGS);
-  const [batchStats, setBatchStats] = useState({ totalBags: 0, wetBags: 0, avgMoisture: 0, peakMoisture: 0 });
+  const [batchStats, setBatchStats] = useState({
+    totalBags: 0,
+    wetBags: 0,
+    avgMoisture: 0,
+    peakMoisture: 0,
+    lotName: 'Lot #A-01',
+    lotSize: 100,
+    inspectionMode: 'SAMPLE',
+    recommendedSample: 10,
+  });
   const [batchBanner, setBatchBanner] = useState('');
+  const batchStatsRef = useRef({ totalBags: 0, wetBags: 0 });
 
   const [comPorts, setComPorts] = useState([]);
   const [selectedPort, setSelectedPort] = useState('');
@@ -105,7 +126,13 @@ export default function App() {
             setReadings((msg.data.readings || []).slice(-MAX_POINTS));
             setAlerts(msg.data.alerts || []);
             if (msg.data.serial) setSerialState(msg.data.serial);
-            if (msg.data.batchStats) setBatchStats(msg.data.batchStats);
+            if (msg.data.batchStats) {
+              setBatchStats(msg.data.batchStats);
+              batchStatsRef.current = {
+                totalBags: msg.data.batchStats.totalBags ?? 0,
+                wetBags: msg.data.batchStats.wetBags ?? 0,
+              };
+            }
 
             const localSaved = loadSavedSettings();
             if (localSaved) {
@@ -137,11 +164,17 @@ export default function App() {
           } else if (msg.type === 'serial_status') {
             setSerialState(msg.data);
           } else if (msg.type === 'batch_stats') {
+            const prev = batchStatsRef.current;
+            const nextTotal = msg.data?.totalBags ?? 0;
+            const nextWet = msg.data?.wetBags ?? 0;
+            batchStatsRef.current = { totalBags: nextTotal, wetBags: nextWet };
             setBatchStats(msg.data);
-            if ((msg.data?.totalBags ?? 0) > 0) {
-              setBatchBanner(`Bag #${msg.data.totalBags} counted!`);
-            } else {
+            if (nextTotal === 0) {
               setBatchBanner('Batch count reset to 0');
+            } else if (nextWet > prev.wetBags) {
+              setBatchBanner(`Wet bag #${nextWet} detected!`);
+            } else if (nextTotal > prev.totalBags) {
+              setBatchBanner(`Bag #${nextTotal} counted!`);
             }
           } else if (msg.type === 'batch_review_sent') {
             setBatchBanner(msg.data?.message || 'Sent Telegram Batch Summary!');
@@ -266,6 +299,24 @@ export default function App() {
     }
   }
 
+  async function handleUpdateBatchConfig(partial) {
+    setBatchStats((prev) => {
+      const nextSize = Number(partial.lotSize) || prev.lotSize || 100;
+      const rec =
+        nextSize <= 10 ? nextSize : Math.min(nextSize, Math.max(5, Math.ceil(Math.sqrt(nextSize))));
+      return { ...prev, ...partial, recommendedSample: rec };
+    });
+    const res = await fetch('/api/batch-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(partial),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.batchStats) setBatchStats(data.batchStats);
+    }
+  }
+
   async function handleSendBatchSummary() {
     const res = await fetch('/api/batch-review', {
       method: 'POST',
@@ -302,17 +353,33 @@ export default function App() {
       (wsConnected && isRecentReading && latest?.source !== 'simulator')
   );
 
+  useEffect(() => {
+    const onPopState = () => {
+      setActivePage(getPageFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  function handleNavigate(page) {
+    setActivePage(page);
+    const nextPath = page === 'home' ? '/' : `/${page}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#1B211A] text-white">
       <Navbar
         activePage={activePage}
-        onNavigate={setActivePage}
+        onNavigate={handleNavigate}
         onOpenSettings={() => setSettingsOpen(true)}
         alertCount={alerts.length}
       />
 
       {activePage === 'home' && (
-        <HomeView onGoDashboard={() => setActivePage('dashboard')} />
+        <HomeView onGoDashboard={() => handleNavigate('dashboard')} />
       )}
 
       {activePage === 'dashboard' && (
@@ -334,15 +401,18 @@ export default function App() {
           onAlertControl={handleAlertControl}
           onCountBag={handleCountBag}
           onResetBags={handleResetBags}
+          onUpdateBatchConfig={handleUpdateBatchConfig}
           onSendBatchSummary={handleSendBatchSummary}
           isProbeConnected={isProbeConnected}
         />
       )}
 
+      {activePage === 'hardware' && <Hardware />}
+
       {activePage === 'notifications' && (
         <NotificationsView
           alerts={alerts}
-          onBack={() => setActivePage('dashboard')}
+          onBack={() => handleNavigate('dashboard')}
           onClearAll={handleClearAlerts}
           onExportCsv={handleExportCsv}
         />

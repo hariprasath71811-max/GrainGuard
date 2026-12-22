@@ -52,11 +52,31 @@ export function createDatabase(dbPath) {
       wet_bags INTEGER NOT NULL DEFAULT 0,
       moisture_sum REAL NOT NULL DEFAULT 0,
       moisture_samples INTEGER NOT NULL DEFAULT 0,
-      peak_moisture REAL NOT NULL DEFAULT 0
+      peak_moisture REAL NOT NULL DEFAULT 0,
+      lot_name TEXT NOT NULL DEFAULT 'Lot #A-01',
+      lot_size INTEGER NOT NULL DEFAULT 100,
+      inspection_mode TEXT NOT NULL DEFAULT 'SAMPLE'
     );
+  `);
 
-    INSERT OR IGNORE INTO batch_stats (id, total_bags, wet_bags, moisture_sum, moisture_samples, peak_moisture)
-    VALUES (1, 0, 0, 0, 0, 0);
+  const existingBatchCols = new Set(
+    db.prepare('PRAGMA table_info(batch_stats)').all().map((c) => c.name)
+  );
+  if (!existingBatchCols.has('lot_name')) {
+    db.exec("ALTER TABLE batch_stats ADD COLUMN lot_name TEXT NOT NULL DEFAULT 'Lot #A-01'");
+  }
+  if (!existingBatchCols.has('lot_size')) {
+    db.exec('ALTER TABLE batch_stats ADD COLUMN lot_size INTEGER NOT NULL DEFAULT 100');
+  }
+  if (!existingBatchCols.has('inspection_mode')) {
+    db.exec("ALTER TABLE batch_stats ADD COLUMN inspection_mode TEXT NOT NULL DEFAULT 'SAMPLE'");
+  }
+
+  db.exec(`
+    INSERT OR IGNORE INTO batch_stats (
+      id, total_bags, wet_bags, moisture_sum, moisture_samples, peak_moisture,
+      lot_name, lot_size, inspection_mode
+    ) VALUES (1, 0, 0, 0, 0, 0, 'Lot #A-01', 100, 'SAMPLE');
   `);
 
   const existingCols = new Set(
@@ -223,6 +243,7 @@ export function createDatabase(dbPath) {
   }
 
   let lastObservedStatus = null;
+  let currentBagMarkedWet = false;
 
   function insertReading(reading) {
     const info = insertReadingStmt.run(
@@ -244,6 +265,24 @@ export function createDatabase(dbPath) {
     const settings = getSettings();
     let createdAlert = null;
     let updatedSettings = null;
+    let updatedBatchStats = null;
+
+    const safeLimit = Number(settings.safeMoistureThreshold) || 14;
+    const reachedThreshold =
+      reading.status === 'WET / WATER' || reading.moisturePercent > safeLimit;
+
+    if (reachedThreshold && !currentBagMarkedWet) {
+      const current = selectBatchStatsStmt.get();
+      if (current.totalBags > 0) {
+        const nextWet = current.wetBags + 1;
+        const nextSum = current.moistureSum + reading.moisturePercent;
+        const nextSamples = current.moistureSamples + 1;
+        const nextPeak = Math.max(current.peakMoisture || 0, reading.moisturePercent);
+        updateBatchStatsStmt.run(current.totalBags, nextWet, nextSum, nextSamples, nextPeak);
+        currentBagMarkedWet = true;
+        updatedBatchStats = getBatchStats();
+      }
+    }
 
     if (settings.operationMode === 'AUTO') {
       const exceeded = reading.moisturePercent > settings.safeMoistureThreshold;
@@ -309,7 +348,12 @@ export function createDatabase(dbPath) {
     }
 
     lastObservedStatus = reading.status;
-    return { reading: saved, alert: createdAlert, settings: updatedSettings };
+    return {
+      reading: saved,
+      alert: createdAlert,
+      settings: updatedSettings,
+      batchStats: updatedBatchStats,
+    };
   }
 
   function getRecentReadings(limit = 120) {
@@ -332,7 +376,8 @@ export function createDatabase(dbPath) {
 
   const selectBatchStatsStmt = db.prepare(`
     SELECT total_bags AS totalBags, wet_bags AS wetBags, moisture_sum AS moistureSum,
-           moisture_samples AS moistureSamples, peak_moisture AS peakMoisture
+           moisture_samples AS moistureSamples, peak_moisture AS peakMoisture,
+           lot_name AS lotName, lot_size AS lotSize, inspection_mode AS inspectionMode
     FROM batch_stats WHERE id = 1
   `);
 
@@ -342,6 +387,18 @@ export function createDatabase(dbPath) {
     WHERE id = 1
   `);
 
+  const updateBatchConfigStmt = db.prepare(`
+    UPDATE batch_stats
+    SET lot_name = ?, lot_size = ?, inspection_mode = ?
+    WHERE id = 1
+  `);
+
+  function computeRecommendedSample(lotSize) {
+    const n = Math.max(1, Math.round(Number(lotSize) || 100));
+    if (n <= 10) return n;
+    return Math.min(n, Math.max(5, Math.ceil(Math.sqrt(n))));
+  }
+
   function getBatchStats() {
     const row = selectBatchStatsStmt.get() || {
       totalBags: 0,
@@ -349,36 +406,65 @@ export function createDatabase(dbPath) {
       moistureSum: 0,
       moistureSamples: 0,
       peakMoisture: 0,
+      lotName: 'Lot #A-01',
+      lotSize: 100,
+      inspectionMode: 'SAMPLE',
     };
     const avgMoisture =
       row.moistureSamples > 0
         ? Number((row.moistureSum / row.moistureSamples).toFixed(1))
         : 0;
+    const lotSize = Math.max(1, Math.round(Number(row.lotSize) || 100));
     return {
       totalBags: row.totalBags,
       wetBags: row.wetBags,
       avgMoisture,
       peakMoisture: Number((row.peakMoisture || 0).toFixed(1)),
+      lotName: row.lotName || 'Lot #A-01',
+      lotSize,
+      inspectionMode: row.inspectionMode === 'HOTSPOT' ? 'HOTSPOT' : 'SAMPLE',
+      recommendedSample: computeRecommendedSample(lotSize),
     };
   }
 
-  function recordBagCount({ moisturePercent, status } = {}, settings = getSettings()) {
+  function updateBatchConfig(partial = {}) {
+    const current = getBatchStats();
+    const nextLotName =
+      typeof partial.lotName === 'string' && partial.lotName.trim()
+        ? partial.lotName.trim().slice(0, 48)
+        : current.lotName;
+    const parsedSize = Number(partial.lotSize);
+    const nextLotSize =
+      Number.isFinite(parsedSize) && parsedSize >= 1
+        ? Math.min(100000, Math.round(parsedSize))
+        : current.lotSize;
+    const nextMode =
+      partial.inspectionMode === 'HOTSPOT' || partial.inspectionMode === 'SAMPLE'
+        ? partial.inspectionMode
+        : current.inspectionMode;
+
+    updateBatchConfigStmt.run(nextLotName, nextLotSize, nextMode);
+    return getBatchStats();
+  }
+
+  function recordBagCount({ moisturePercent } = {}) {
     const current = selectBatchStatsStmt.get();
-    const safeLimit = Number(settings?.safeMoistureThreshold) || 14;
     const moisture = Number.isFinite(Number(moisturePercent)) ? Number(moisturePercent) : 0;
-    const isWet = status === 'WET / WATER' || moisture > safeLimit;
+
+    // Count button only adds +1 to Total Bags and unlocks wet detection for this new bag.
+    currentBagMarkedWet = false;
 
     const nextTotal = current.totalBags + 1;
-    const nextWet = current.wetBags + (isWet ? 1 : 0);
     const nextSum = current.moistureSum + moisture;
     const nextSamples = current.moistureSamples + 1;
     const nextPeak = Math.max(current.peakMoisture || 0, moisture);
 
-    updateBatchStatsStmt.run(nextTotal, nextWet, nextSum, nextSamples, nextPeak);
+    updateBatchStatsStmt.run(nextTotal, current.wetBags, nextSum, nextSamples, nextPeak);
     return getBatchStats();
   }
 
   function resetBatchStats() {
+    currentBagMarkedWet = false;
     updateBatchStatsStmt.run(0, 0, 0, 0, 0);
     return getBatchStats();
   }
@@ -397,6 +483,7 @@ export function createDatabase(dbPath) {
     getSettings,
     updateSettings,
     getBatchStats,
+    updateBatchConfig,
     recordBagCount,
     resetBatchStats,
     close,

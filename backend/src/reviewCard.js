@@ -1,4 +1,5 @@
 import { Resvg } from '@resvg/resvg-js';
+import { classifyInsectOccurrence } from './sensorMath.js';
 
 function escapeXml(value) {
   return String(value ?? '')
@@ -39,6 +40,27 @@ function getAirBadgeStyle(label) {
   return { badge: 'N/A', bg: '#222921', border: '#2F392D', text: '#9CA3AF' };
 }
 
+function getInsectColor(level) {
+  if (level === 'High') return '#fb7185';
+  if (level === 'Moderate') return '#EBD5AB';
+  return '#8BAE66';
+}
+
+function resolveInsectLevel(review) {
+  if (typeof review.insectOccurrence === 'string' && review.insectOccurrence.trim()) {
+    return review.insectOccurrence.trim();
+  }
+  if (review.insectOccurrence?.level) {
+    return review.insectOccurrence.level;
+  }
+  return classifyInsectOccurrence({
+    moisturePercent: review.moisture ?? 0,
+    temperature: review.temperature ?? null,
+    humidity: review.humidity ?? null,
+    safeThreshold: review.safeThreshold ?? 14,
+  }).level;
+}
+
 function getMoistureBarColor(moisture) {
   if (moisture > 16.5) return '#fb7185';
   if (moisture > 14) return '#EBD5AB';
@@ -55,16 +77,24 @@ export function formatBatchReviewText(review) {
     : 0;
   const temperature = formatMetric(review.temperature, 1);
   const airLabel = getAirQualityLabel(review.humidity);
+  const insectLevel = resolveInsectLevel(review);
   const bagsLine =
     wetBags === 0 ? `Bags: ${totalBags} (All dry)` : `Bags: ${totalBags} (${wetBags} wet)`;
 
-  return [
+  const lines = [
     'GrainGuard Batch Summary',
     `Crop: ${crop}`,
     bagsLine,
     `Temp: ${temperature}°C`,
     `Air: ${airLabel}`,
-  ].join('\n');
+    `Insect Risk: ${insectLevel}`,
+  ];
+
+  if (review.lotName && review.lotSize) {
+    lines.push(`Lot: ${review.lotName} (${review.lotSize} total)`);
+  }
+
+  return lines.join('\n');
 }
 
 export function buildReviewCardSvg(review) {
@@ -85,6 +115,8 @@ export function buildReviewCardSvg(review) {
   const airLabel = getAirQualityLabel(review.humidity);
   const airStyle = getAirBadgeStyle(airLabel);
   const wetColor = wetBags > 0 ? '#fb7185' : '#8BAE66';
+  const insectLevel = resolveInsectLevel(review);
+  const insectColor = getInsectColor(insectLevel);
 
   const moistureNum = Number.isFinite(Number(review.moisture))
     ? Math.max(0, Math.min(100, Number(review.moisture)))
@@ -98,6 +130,10 @@ export function buildReviewCardSvg(review) {
       timeStyle: 'short',
     })
   );
+  const lotSuffix =
+    review.lotName && review.lotSize
+      ? escapeXml(` · ${review.lotName} (${review.lotSize} bags)`)
+      : '';
 
   const barTrackWidth = 688;
   const barFillWidth = Math.max(
@@ -113,7 +149,7 @@ export function buildReviewCardSvg(review) {
     <rect x="0" y="2" width="40" height="40" rx="10" fill="#628141" fill-opacity="0.25" stroke="#628141" stroke-width="1.5" />
     <path d="M20 11 C25 17, 27 23, 20 31 C13 23, 15 17, 20 11 Z" fill="#8BAE66" />
     <text x="54" y="26" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="700" fill="#8BAE66">GrainGuard</text>
-    <text x="54" y="45" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#9CA3AF">Batch Summary · ${timestamp}</text>
+    <text x="54" y="45" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#9CA3AF">Batch Summary${lotSuffix} · ${timestamp}</text>
   </g>
 
   <g transform="translate(544, 58)">
@@ -121,9 +157,13 @@ export function buildReviewCardSvg(review) {
     <text x="100" y="24" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="${airStyle.text}">${airStyle.badge}</text>
   </g>
 
-  <rect x="56" y="122" width="688" height="44" rx="12" fill="#161B15" stroke="#2F392D" stroke-width="1.5" />
-  <text x="74" y="149" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#9CA3AF">ACTIVE GRAIN CROP</text>
-  <text x="726" y="149" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700" fill="#EBD5AB">${crop}</text>
+  <rect x="56" y="122" width="336" height="44" rx="12" fill="#161B15" stroke="#2F392D" stroke-width="1.5" />
+  <text x="72" y="149" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#9CA3AF">ACTIVE GRAIN CROP</text>
+  <text x="376" y="149" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" fill="#EBD5AB">${crop}</text>
+
+  <rect x="408" y="122" width="336" height="44" rx="12" fill="#161B15" stroke="#2F392D" stroke-width="1.5" />
+  <text x="424" y="149" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#9CA3AF">INSECT OCCURRENCE</text>
+  <text x="728" y="149" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" fill="${insectColor}">${escapeXml(insectLevel)}</text>
 
   <g transform="translate(56, 186)">
     <rect x="0" y="0" width="160" height="106" rx="14" fill="#161B15" stroke="#2F392D" stroke-width="1.5" />

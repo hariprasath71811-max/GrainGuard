@@ -16,5 +16,9 @@ firmware/.pio/
 .env
 !.env.example
 
+# Ignore large demo video artifacts (not for GitHub)
+demo_video/
+*.mp4
+
 # Ignore log files
 *.log

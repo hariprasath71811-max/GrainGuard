@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { createDatabase } from './db.js';
 import { createSerialBridge, listComPorts } from './serialBridge.js';
 import {
+  classifyInsectOccurrence,
   GRAIN_PRESETS,
   normalizeTelemetry,
   parseSerialLine,
@@ -68,7 +69,7 @@ export function createApp({
   }
 
   function recordAndBroadcast(reading) {
-    const { reading: saved, alert, settings } = db.insertReading(reading);
+    const { reading: saved, alert, settings, batchStats } = db.insertReading(reading);
     broadcast({ type: 'reading', data: saved });
     if (alert) {
       broadcast({ type: 'alert', data: alert });
@@ -76,7 +77,10 @@ export function createApp({
     if (settings) {
       broadcast({ type: 'settings', data: settings });
     }
-    return { reading: saved, alert, settings };
+    if (batchStats) {
+      broadcast({ type: 'batch_stats', data: batchStats });
+    }
+    return { reading: saved, alert, settings, batchStats };
   }
 
   async function processBatchReview(body = {}) {
@@ -118,9 +122,22 @@ export function createApp({
           ? Number(Number(body.humidity).toFixed(1))
           : latest?.humidity ?? null,
       moisture,
+      safeThreshold: settings.safeMoistureThreshold ?? 14,
+      lotName: body.lotName ?? stats.lotName,
+      lotSize: body.lotSize ?? stats.lotSize,
+      recommendedSample: body.recommendedSample ?? stats.recommendedSample,
+      inspectionMode: body.inspectionMode ?? stats.inspectionMode,
       status: String(body.status || latest?.status || 'DRY / AIR'),
       createdAt: new Date().toISOString(),
     };
+
+    const insectRisk = classifyInsectOccurrence({
+      moisturePercent: review.moisture,
+      temperature: review.temperature,
+      humidity: review.humidity,
+      safeThreshold: review.safeThreshold,
+    });
+    review.insectOccurrence = insectRisk.level;
 
     const airLabel = getAirQualityLabel(review.humidity);
     const telegram = await telegramSender(review);
@@ -130,7 +147,7 @@ export function createApp({
       moisturePercent: review.moisture,
       severity: telegram.sent ? 'info' : 'warning',
       message: telegram.sent
-        ? `[Batch Review] Sent Telegram summary (${review.crop}, ${review.totalBags} bags, ${review.wetBags} wet, Air: ${airLabel}).`
+        ? `[Batch Review] Sent Telegram summary (${review.crop}, ${review.totalBags} bags, ${review.wetBags} wet, Air: ${airLabel}, Insect Risk: ${insectRisk.level}).`
         : `[Batch Review] Generated summary card (${review.crop}, ${review.totalBags} bags, ${review.wetBags} wet), Telegram skipped: ${telegram.error}`,
       createdAt: review.createdAt,
     });
@@ -254,6 +271,12 @@ export function createApp({
 
   app.post('/api/batch-reset', (_req, res) => {
     const stats = db.resetBatchStats();
+    broadcast({ type: 'batch_stats', data: stats });
+    res.status(200).json({ ok: true, batchStats: stats });
+  });
+
+  app.put('/api/batch-config', (req, res) => {
+    const stats = db.updateBatchConfig(req.body || {});
     broadcast({ type: 'batch_stats', data: stats });
     res.status(200).json({ ok: true, batchStats: stats });
   });
