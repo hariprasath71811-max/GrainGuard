@@ -20,5 +20,11 @@ firmware/.pio/
 demo_video/
 *.mp4
 
+# Ignore stale Overleaf subfolder (contains outdated uncropped duplicates)
+paper/GrainGuard_Overleaf/
+
 # Ignore log files
 *.log
+
+# Ignore CSV export files (unless intentionally tracked)
+*.csv

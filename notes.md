@@ -1,0 +1,65 @@
+- Hardware & GPIO Pinout (`firmware/include/config.h`, `firmware/platformio.ini`, `firmware/src/main.cpp`, `frontend/src/components/Hardware.jsx`)
+  - Microcontroller: `DOIT ESP32 DEVKIT V1` (`board = esp32doit-devkit-v1`, `platform = espressif32`, `framework = arduino`, 30-pin, 3.3V logic, serial `115200` baud, upload `921600` baud)
+  - Breadboard power rails: `3V3` to top inner `+` rail, `GND` to top outer `-` rail (double 830-point breadboard)
+  - Moisture probe: `HW-080` dual-fork resistive probe (Probe Pin 1 -> `GPIO 34` junction, Probe Pin 2 -> `GND`)
+  - Probe drive pin: `DRIVE_PIN = 32` (`GPIO 32` / `D32`, `OUTPUT` `HIGH` for `8 ms` settle + `16` burst samples spaced `100 µs` + `50 µs` `LOW` discharge, then `INPUT` High-Z idle)
+  - Probe sense pin: `SENSE_PIN = 34` (`GPIO 34` / `D34`, input-only `ADC1_CH6`, `12-bit` `0–4095`, `ADC_11db` attenuation)
+  - Reference divider resistor: `R_REF_OHMS = 47000.0f` (`47 kΩ`, Yellow-Violet-Black-Red-Brown) in `firmware/include/config.h`; runtime serial toggle `'4'` (`4.7 kΩ`) / `'7'` (`47 kΩ`) in `main.cpp`
+  - Ambient temperature & humidity sensor: `DHT11` (`PIN_DHT = 4`, `GPIO 4` / `D4` `OUT`, `VCC -> 3V3`, `GND -> GND`, libraries `adafruit/DHT sensor library@^1.4.6` & `adafruit/Adafruit Unified Sensor@^1.1.14`)
+  - Warning LED & resistor: Red 5mm LED + `220 Ω` (`220–330 Ω` in `Hardware.jsx`) series resistor on `PIN_LED_WARN = 25` (`GPIO 25` / `D25`) to `GND`
+  - Push Button 1 (Bag Counter): `PIN_BTN_BAG = 18` (`GPIO 18` / `D18`, `INPUT_PULLUP` active `LOW` to `GND`)
+  - Push Button 2 (Telegram Batch Review): `PIN_BTN_REVIEW = 19` (`GPIO 19` / `D19`, `INPUT_PULLUP` active `LOW` to `GND`)
+
+- Crop Threshold Values (`frontend/src/utils/cropPresets.ts`, `backend/src/sensorMath.js`, `frontend/src/components/SettingsModal.jsx`)
+  - `Paddy / Rice`: Safe `≤ 14%`, Watch/Damp `14.1% – 16.5%`, Critical `> 16.5%`, Max Safe Temp `25°C`, Max Safe Humidity `65% RH`
+  - `Wheat`: Safe `≤ 12%`, Watch/Damp `12.1% – 14.5%`, Critical `> 14.5%`, Max Safe Temp `20°C`, Max Safe Humidity `60% RH`
+  - `Maize`: Safe `≤ 13%`, Watch/Damp `13.1% – 15.5%`, Critical `> 15.5%`, Max Safe Temp `22°C`, Max Safe Humidity `65% RH`
+  - `Pulses`: Safe `≤ 11%`, Watch/Damp `11.1% – 13.0%`, Critical `> 13.0%`, Max Safe Temp `20°C`, Max Safe Humidity `55% RH`
+  - `Custom`: Default Safe `15%`, Slider `5% – 35%` (step `0.5%`), Watch/Damp `safeLimit + 0.1%` to `safeLimit + 2%` (default `dampMax = 17.0%` / `criticalLimit = 19.0%`), Critical `> safeLimit + 4%`, Max Safe Temp `22°C`, Max Safe Humidity `60% RH`
+
+- Backend Routes, WebSocket & Telegram Payloads (`backend/src/server.js`, `backend/src/telegram.js`, `backend/src/reviewCard.js`)
+  - `GET /api/health`
+  - `POST /api/bag-count`
+  - `POST /api/batch-reset`
+  - `PUT /api/batch-config`
+  - `GET /api/settings`
+  - `PUT /api/settings`
+  - `POST /api/alert-control`
+  - `POST /api/batch-review`
+  - `GET /api/readings` (`?limit=120`, max `1000`)
+  - `GET /api/readings/export.csv` (`?limit=500`, CSV columns `id,createdAt,deviceId,raw,mv,rProbe,moisturePercent,status,spoilageRisk,temperature,humidity,bagCount,source`)
+  - `GET /api/alerts` (`?limit=50`, max `200`)
+  - `DELETE /api/alerts`
+  - `POST /api/telemetry`
+  - `POST /api/serial/line`
+  - `GET /api/serial/ports`
+  - `POST /api/serial/connect`
+  - `POST /api/serial/disconnect`
+  - `POST /api/simulate` (`DRY`, `DAMP`, `WET`)
+  - WebSocket `/ws` event types: `init`, `reading`, `alert`, `settings`, `batch_stats`, `batch_review_sent`, `serial_status`, `alerts_cleared`
+  - Telegram API endpoint: `POST https://api.telegram.org/bot<BOT_TOKEN>/sendPhoto` (multipart `FormData`)
+  - Telegram `FormData` fields: `chat_id` (`CHAT_ID`), `caption` (`formatBatchReviewText(review)`), `photo` (`grainguard-review.png`, `image/png` `800×470` rendered by `@resvg/resvg-js`)
+  - `review` payload fields: `crop`, `totalBags`, `bagCount`, `wetBags`, `temperature`, `humidity`, `moisture`, `safeThreshold`, `lotName`, `lotSize`, `recommendedSample`, `inspectionMode`, `status`, `createdAt`, `insectOccurrence`
+  - Telegram caption lines: `GrainGuard Batch Summary`, `Crop: <crop>`, `Bags: <totalBags> (<wetBags> wet)` or `Bags: <totalBags> (All dry)`, `Temp: <temperature>°C`, `Air: <Good|Moderate|Alert|N/A>`, `Insect Risk: <Low|Moderate|High>`, optional `Lot: <lotName> (<lotSize> total)`
+  - Telegram PNG card fields (`800×470`): `GrainGuard`, `Batch Summary · <lotName> · <timestamp>`, air badge (`GOOD`/`MODERATE`/`ALERT`/`N/A`), `ACTIVE GRAIN CROP`, `INSECT OCCURRENCE`, `TOTAL BAGS`, `WET BAGS`, `TEMPERATURE`, `AIR QUALITY`, `MOISTURE LEVEL GAUGE` (`0% Dry`, `50% Damp`, `100% Wet`)
+
+- Frontend Libraries & 3D Hardware Components (`frontend/package.json`, `frontend/src/components/Hardware.jsx`)
+  - Dependencies: `react` `^19.1.0`, `react-dom` `^19.1.0`, `three` `^0.188.0`, `recharts` `^2.15.3`, `lucide-react` `^0.511.0`, `motion` `^15.0.3`, `@radix-ui/react-navigation-menu` `^1.4.6`, `@radix-ui/react-popover` `^1.4.1`, `class-variance-authority` `^0.7.1`, `clsx` `^2.1.1`, `tailwind-merge` `^3.7.3`
+  - Dev dependencies: `vite` `^6.3.5`, `@vitejs/plugin-react` `^4.4.1`, `tailwindcss` `^4.1.7`, `@tailwindcss/vite` `^4.1.7`, `typescript` `^7.1.2`, `@types/react` `^19.3.4`, `@types/react-dom` `^19.3.0`
+  - 3D page module & components (`frontend/src/components/Hardware.jsx`, route `/hardware`): `Hardware`, `HardwareScene3D`, `ComponentCard`
+  - Three.js controls & scene rig: `OrbitControls` (`three/examples/jsm/controls/OrbitControls.js`), `PerspectiveCamera`, `WebGLRenderer` (`PCFSoftShadowMap`, `ACESFilmicToneMapping`), `HemisphereLight`, key `DirectionalLight` (`2048×2048` shadow map), rim `DirectionalLight`, `PointLight`, `ShadowMaterial` plane, `GridHelper`, `Raycaster`, projected 2D `1–6` overlay badges
+  - Procedural textures: `createBreadboardTopTexture`, `createEspShieldTexture`, `createEspPcbTexture`, `createDhtGridTexture`, `createResistorTexture`
+  - 3D hardware meshes: double 830-point white breadboard (`ExtrudeGeometry` slab + recessed divider channels), `DOIT ESP32 DEVKIT V1` (30 gold pins, black headers, `ESP32-WROOM-32` silver RF shield, gold PCB zigzag antenna, Micro-USB, EN/BOOT buttons, PWR LED), `DHT11` off-board angled breakout PCB + perforated blue cube + 3 pins, `HW-080` off-board right dual metallic fork (`ExtrudeGeometry` blades + 2-pin housing + divider resistor), `Red Warning LED` (`MeshPhysicalMaterial` dome/shaft/rim + `220–330 Ω` axial resistor), `Push Button 1` (sage cap) & `Push Button 2` (sand cap) tactile switches, `14` `CatmullRomCurve3` + `TubeGeometry` jumper wires with Dupont boots
+  - Showcase UI controls: `All` / `Inputs (Sensors & Buttons)` / `Outputs (LED & Alerts)` filter toggle, `Zoom Out` / `Zoom In` / `Reset View` toolbar, bottom `Overview` / `Pinout` / `Specifications` panel with `Prev` / `Next` stepper
+
+- Hardcoded Limits & Known Code Gaps
+  - `R_REF_OHMS` calibration mismatch: `firmware/include/config.h` defaults to `47000.0f` (`47 kΩ`, `SUBMERGED_OHMS = 2000`, `WET_OHMS = 25000`, `DAMP_OHMS = 400000`), while `backend/src/sensorMath.js`, `frontend/src/App.jsx`, and `frontend/src/components/SettingsModal.jsx` default to `4700.0` (`4.7 kΩ`, `SUBMERGED_OHMS = 1000`, `WET_OHMS = 10000`, `DAMP_OHMS = 100000`)
+  - Button debounce mismatch: `firmware/include/config.h` sets `DEBOUNCE_MS = 15`, whereas `frontend/src/components/Hardware.jsx` documents `250 ms`
+  - Air quality label & polarity mismatch: `frontend/src/components/DashboardView.jsx` scores `humidity <= 55` as `Optimal Storage Air`, `55.1–65` as `Moderate`, `> 65` as `High Humidity Risk`, whereas `backend/src/reviewCard.js` (`getAirQualityLabel`) scores `humidity >= 70` as `Good`, `40–69` as `Moderate`, `< 40` as `Alert`
+  - `cropPresets.ts` custom range mismatch: `getCropThresholds()` calculates `dampMax = safeLimit + 2`, then builds `dampRangeText` using `criticalLimit` (`safeLimit + 4`)
+  - Hardcoded PNG bar thresholds in `backend/src/reviewCard.js`: `getMoistureBarColor` uses fixed `14` and `16.5` cutoffs instead of `review.safeThreshold`
+  - Hardcoded firmware Wi-Fi & alarm settings: `ENABLE_WIFI = 0`, placeholder `WIFI_SSID = "YOUR_WIFI_SSID"`, placeholder `WIFI_PASSWORD = "YOUR_WIFI_PASSWORD"`, static `SERVER_URL` (`192.168.1.100:4000`), static `DEFAULT_CROP = "Paddy / Rice"`, fixed `SAFE_MOISTURE_THRESHOLD = 14.0f` for GPIO 25 LED, `WiFiClientSecure.setInsecure()` skipping TLS certificate verification
+  - Firmware polling constants: `PROBE_INTERVAL_MS = 500`, `DHT_INTERVAL_MS = 2500`, `DRIVE_MV = 3300.0f`, `OPEN_MV = 3000.0f`; `POST /api/telemetry` reports static `sampleIntervalMs: 2000`
+  - `POST /api/simulate` static fixture values (`deviceId: 'sim-esp8266'`, `bagCount: 12`)
+  - Serial bridge limitations (`backend/src/serialBridge.js`): Windows-only (`process.platform !== 'win32'` returns `[]` via `powershell.exe` `System.IO.Ports.SerialPort`), read-only stream (`r`/`c`/`b`/`t`/`4`/`7` firmware commands cannot be sent from backend UI)
+  - Database & UI bounds (`backend/src/db.js`, `frontend/src/App.jsx`, `frontend/src/components/Hardware.jsx`, `frontend/vite.config.js`, `frontend/tsconfig.json`): SQLite `batch_stats` single row `id = 1`, volatile in-memory `currentBagMarkedWet` resets on server restart, `safeMoistureThreshold` clamped `1–95`, `rRefOhms` `100–1000000`, `openMv` `500–3290`, `lotName` max `48` chars, `lotSize` `1–100000`, `getRecentReadings` max `1000`, `getAlerts` max `200`, WebSocket `init` sends `50` alerts (`App.jsx` slices `100`), `MAX_POINTS = 100`, `15000 ms` probe connected staleness timeout, `2000 ms` WebSocket reconnect delay, Vite proxy target hardcoded `http://localhost:4000`, `OrbitControls` locked (`minPolarAngle = 0.15`, `maxPolarAngle = Math.PI / 2 - 0.12`, `minAzimuthAngle = -Math.PI / 2`, `maxAzimuthAngle = Math.PI / 2`, `minDistance = 6.0`, `maxDistance = 24.0`), `tsconfig.json` `checkJs: false`

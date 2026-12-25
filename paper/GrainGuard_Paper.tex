@@ -1,0 +1,304 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue
+}
+
+\begin{document}
+
+\title{GrainGuard: Pulsed ESP32 Grain Moisture Monitoring, Lot Sampling, and Automated Telegram Audit System}
+
+\author{
+  \IEEEauthorblockN{K. Hariprasath}
+  \IEEEauthorblockA{\small
+    \textit{Department of Information Technology} \\
+    \textit{SRM Easwari Engineering College} \\
+    Ramapuram, Chennai, India \\
+    Register No: 310625205094
+  }
+  \and
+  \IEEEauthorblockN{B. Elanchezhian}
+  \IEEEauthorblockA{\small
+    \textit{Department of Information Technology} \\
+    \textit{SRM Easwari Engineering College} \\
+    Ramapuram, Chennai, India \\
+    Register No: 310625205075
+  }
+  \and
+  \IEEEauthorblockN{S. Dhanush}
+  \IEEEauthorblockA{\small
+    \textit{Department of Information Technology} \\
+    \textit{SRM Easwari Engineering College} \\
+    Ramapuram, Chennai, India \\
+    Register No: 310625205066
+  }
+}
+
+\maketitle
+
+\begin{abstract}
+GrainGuard is a hardware-software grain storage telemetry platform built on a DOIT ESP32 DEVKIT V1, an HW-080 dual-fork resistive probe, and a DHT11 ambient temperature-humidity sensor. To slow electrode oxidation in damp grain, the firmware energizes the 47~$\mathrm{k}\Omega$ probe voltage divider only during a short measurement burst and returns the drive pin to high-impedance input for roughly 98\% of each 500~ms cycle. Telemetry streams over 115200~baud USB serial to a Node.js backend backed by SQLite and WebSockets, updating a React and Three.js web dashboard and dispatching rendered PNG batch summary cards over Telegram. In bench tests under the Paddy / Rice preset (14.0 provisional index-based alert threshold) at 28.9~$^\circ$C and 83.0--84.0\% RH ambient air, the ESP32 produced distinct estimated moisture indices from its $47\,\mathrm{k}\Omega$ logarithmic divider curve---0.0\% in open air (3134~mV, raw ADC 4095), 48.3\% in damp grain (2864~mV), and 89.8\% in water immersion (1394~mV)---alongside physical push-button bag counting (GPIO~18) and Telegram batch dispatch (GPIO~19).
+\end{abstract}
+
+\begin{IEEEkeywords}
+ESP32, grain moisture monitoring, pulsed excitation, HW-080, DHT11, post-harvest spoilage, Telegram bot.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Excess moisture, elevated storage temperature, and humid warehouse air accelerate fungal growth and insect infestation during post-harvest grain storage~\cite{ziegler2021, singh2017}. Low-cost resistive probes such as the HW-080 are widely paired with microcontrollers, but driving them continuously with 3.3~V DC accelerates electrolytic oxidation on exposed copper tracks and causes resistance drift over multi-day deployments. In addition, conventional low-cost prototypes commonly emit unstructured per-reading alerts, rely on single static moisture thresholds without environmental insect risk scoring, and provide no structured workflow for counting or auditing large multi-bag warehouse lots.
+
+GrainGuard addresses these constraints in an integrated embedded and web architecture:
+\begin{enumerate}
+  \item \textbf{98\%-idle pulsed excitation:} GPIO~32 energizes the HW-080 voltage divider only during an 8~ms settle period and 16 rapid ADC1 conversions on GPIO~34 ($\approx 9.6$~ms total active time per 500~ms cycle), then discharges and floats high-Z between readings.
+  \item \textbf{Provisional crop alert thresholds and insect risk:} Estimated moisture indices are evaluated against provisional crop-preset alert cutoffs for Paddy / Rice, Wheat, Maize, Pulses, and a Custom user range, paired with DHT11 temperature and humidity rules to flag insect breeding conditions (25--35~$^\circ$C and $\ge 65\%$ RH).
+  \item \textbf{Operational lot-sampling heuristic, Telegram PNG audit, and 3D twin:} Batch counting uses an $\lceil\sqrt{N}\rceil$ inspection heuristic with debounced GPIO~18/19 buttons, dispatches a single rendered 800$\times$470~px PNG batch summary card to Telegram instead of per-bag spam, and provides an interactive Three.js \texttt{/hardware} digital twin for wiring inspection.
+\end{enumerate}
+
+\section{Related Work and Novelty Comparison}
+Sensor-based stored-grain monitoring systems range from commercial multi-depth cable and dielectric capacitance instrumentation~\cite{singh2017, ziegler2021} to low-cost IoT microcontroller nodes pairing temperature-humidity sensors with moisture probes over NB-IoT or Wi-Fi~\cite{karlicic2020, sindwani2020}. Prior reviews note that storage spoilage depends strongly on combined moisture content, temperature, and storage duration~\cite{ziegler2021}, while Singh and Fielke highlight probe corrosion, calibration drift, and operator usability as recurring barriers to sustained adoption~\cite{singh2017}. Meanwhile, existing prototype IoT designs~\cite{karlicic2020, sindwani2020} commonly bias sensing probes continuously, stream raw readings or repetitive threshold alerts, omit an explicit bag-lot sampling workflow, and provide no interactive hardware twin.
+
+Table~\ref{tab:related} contrasts GrainGuard against conventional low-cost IoT grain monitoring prototypes across excitation control, operator alerting, warehouse workflow, and hardware documentation.
+
+\begin{table}[!t]
+  \centering
+  \caption{Architectural Comparison: Conventional Prototypes vs. GrainGuard}
+  \label{tab:related}
+  \setlength{\tabcolsep}{4pt}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{Dimension} & \textbf{Typical Baseline Prototype~\cite{karlicic2020, sindwani2020}} & \textbf{GrainGuard Architecture} \\
+    \midrule
+    Excitation mode & Continuous 3.3~V / 5~V DC & Pulsed 9.6~ms / 500~ms High-Z ($\approx 98\%$ idle) \\
+    Alerting style & Raw telemetry / per-reading spam & Single 800$\times$470 PNG Telegram summary card \\
+    Inspection workflow & Manual bag-by-bag logging & GPIO~18 counter + $\lceil\sqrt{N}\rceil$ lot heuristic \\
+    Hardware digital twin & None (static schematic only) & Interactive Three.js \texttt{/hardware} bench twin \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\section{System Architecture and Hardware Design}
+
+\subsection{Circuit Topology and Pin Allocation}
+The sensing node uses a 30-pin DOIT ESP32 DEVKIT V1~\cite{espressif_esp32} mounted across a double 830-point breadboard with shared 3.3~V and GND rails. Table~\ref{tab:pinout} lists all physical components and verified GPIO assignments matching \texttt{firmware/\allowbreak include/\allowbreak config.h}.
+
+\begin{table}[!t]
+  \centering
+  \caption{GrainGuard Hardware Components and ESP32 Pin Assignments}
+  \label{tab:pinout}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    \textbf{Component} & \textbf{ESP32 Pin} & \textbf{Electrical Role} & \textbf{Function} \\
+    \midrule
+    DOIT ESP32 DEVKIT V1 & 3V3, GND & 3.3~V regulated & Controller \& USB bridge \\
+    HW-080 + 47~$\mathrm{k}\Omega$ & GPIO 32 (D32) & Pulsed 3.3~V / High-Z & Divider excitation \\
+    HW-080 Probe Pin 1 & GPIO 34 (D34) & ADC1\_CH6 (12-bit) & Divider midpoint read \\
+    DHT11 Sensor OUT & GPIO 4 (D4) & 1-wire digital & Ambient temp \& RH \\
+    Red LED + 220~$\Omega$ & GPIO 25 (D25) & Digital output & Spoilage threshold alarm \\
+    Push Button 1 & GPIO 18 (D18) & \texttt{INPUT\_PULLUP} & Bag counter (+1 bag) \\
+    Push Button 2 & GPIO 19 (D19) & \texttt{INPUT\_PULLUP} & Send Telegram summary \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+Using GPIO~34 (\texttt{ADC1\_CH6}) avoids ADC2 channel conflicts if Wi-Fi is enabled later, and \texttt{analogSetPinAttenuation(\allowbreak SENSE\_PIN, ADC\_11db)} configures the 12-bit ADC (0--4095) across the 3.3~V divider span. Both tactile switches use internal pull-ups (\texttt{INPUT\_PULLUP}) wired active-LOW to GND with a 15~ms software debounce (\texttt{DEBOUNCE\_MS = 15}).
+
+\subsection{Pulsed Divider Measurement Model}
+During each 500~ms measurement cycle (\texttt{PROBE\_INTERVAL\_MS = 500}), the firmware drives \texttt{GPIO 32} \texttt{HIGH} (3300~mV), waits 8~ms to settle, averages 16 ADC1 readings spaced 100~$\mu$s apart ($\approx 1.5$~ms sampling), drives \texttt{LOW} for 50~$\mu$s to discharge stray capacitance, and switches \texttt{GPIO 32} back to \texttt{INPUT} (high impedance). Total active drive duration is roughly 9.6~ms per 500~ms ($\approx 98\%$ idle).
+
+From the averaged node voltage $V_{\text{sense}}$ (in mV) and series reference resistance $R_{\text{ref}} = 47\,\mathrm{k}\Omega$, the firmware and backend compute probe resistance $R_{\text{probe}}$ via (\ref{eq:rprobe}):
+\begin{equation}
+  R_{\text{probe}} = R_{\text{ref}} \cdot \frac{V_{\text{sense}}}{V_{\text{drive}} - V_{\text{sense}}}, \quad V_{\text{drive}} = 3300\,\text{mV}
+  \label{eq:rprobe}
+\end{equation}
+When $V_{\text{sense}} \ge \text{OPEN\_MV} = 3000\,\text{mV}$, the circuit is treated as open air (\texttt{DRY / AIR}, $0.0\%$). Otherwise, resistance maps logarithmically between \texttt{DAMP\_OHMS} ($400\,\mathrm{k}\Omega \rightarrow 0\%$) and \texttt{SUBMERGED\_OHMS} ($2\,\mathrm{k}\Omega \rightarrow 100\%$) to compute an estimated moisture index $M(\%)$ via (\ref{eq:moisture}):
+\begin{equation}
+  M(\%) = 100 \cdot \frac{\log_{10}(R_{\mathrm{damp}}) - \log_{10}(R_{\mathrm{probe}})}{\log_{10}(R_{\mathrm{damp}}) - \log_{10}(R_{\mathrm{submerged}})}
+  \label{eq:moisture}
+\end{equation}
+Note that $M(\%)$ represents an uncalibrated divider-derived moisture index rather than an oven-dry gravimetric or commercial dielectric-meter grain moisture content percentage. Readings below $25\,\mathrm{k}\Omega$ (\texttt{WET\_OHMS}) classify as \texttt{WET / WATER}, readings between $25\,\mathrm{k}\Omega$ and $400\,\mathrm{k}\Omega$ classify as \texttt{DAMP / TOUCH}, and readings $\ge 400\,\mathrm{k}\Omega$ classify as \texttt{DRY / AIR}. Ambient DHT11~\cite{aosong_dht11} polling via the Adafruit DHT library~\cite{adafruit_dht} runs at most every $2500\,\text{ms}$ (\texttt{DHT\_INTERVAL\_MS = 2500}), keeping last valid temperature and humidity values if an individual read returns \texttt{NaN}.
+
+\section{Crop Thresholds, Risk Logic, and Lot Scaling}
+
+\subsection{Crop Threshold Presets and Ambient Classification}
+Both the backend (\texttt{backend/\allowbreak src/\allowbreak sensorMath.js}) and frontend (\texttt{frontend/\allowbreak src/\allowbreak utils/\allowbreak cropPresets.ts}) store crop-specific presets summarized in Table~\ref{tab:crops}. It is important to distinguish (a)~published safe storage grain moisture content limits (e.g., 14.0\% moisture content for Paddy / Rice~\cite{ziegler2021}) from (b)~GrainGuard's uncalibrated 0--100 HW-080 estimated moisture index derived from (\ref{eq:moisture}). Accordingly, the values in Table~\ref{tab:crops} act as \textit{provisional index-based alert thresholds} against the numeric divider index rather than validated physical grain moisture content thresholds; establishing 1:1 physical moisture equivalence requires future gravimetric oven-dry or commercial dielectric-meter calibration.
+
+For all presets, both \texttt{classifySpoilageRisk} (\texttt{sensorMath.js}) and \texttt{getConditionSummary} (\texttt{formatters.js}) evaluate \texttt{Watch / Damp} over the full contiguous band above \texttt{safe} up to \texttt{criticalLimit} and \texttt{Critical} above \texttt{criticalLimit} (or on \texttt{WET / WATER}). For the Custom preset (slider 5--35\% in 0.5\% steps, default 15.0\%), \texttt{criticalLimit} is $\text{safe} + 4.0\%$ (19.0\%), so runtime \texttt{Watch / Damp} spans $(\text{safe},\, \text{safe}+4.0]\%$ (15.1--19.0\% at default) with no unclassified gap, while \texttt{cropPresets.ts} sets \texttt{dampMax} $= \text{safe}+2.0\%$ (17.0\%) strictly as an early-warning range preview in \texttt{SettingsModal.jsx}.
+
+\begin{table}[!t]
+  \centering
+  \caption{Provisional Index-Based Alert Thresholds and Storage Reference Limits}
+  \label{tab:crops}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{Grain Crop} & \textbf{Safe ($\le$)} & \textbf{Watch / Damp} & \textbf{Critical ($>$)} & \textbf{Max Temp / RH} \\
+    \midrule
+    Paddy / Rice & 14.0\% & 14.1--16.5\% & 16.5\% & 25~$^\circ$C / 65\% \\
+    Wheat & 12.0\% & 12.1--14.5\% & 14.5\% & 20~$^\circ$C / 60\% \\
+    Maize & 13.0\% & 13.1--15.5\% & 15.5\% & 22~$^\circ$C / 65\% \\
+    Pulses & 11.0\% & 11.1--13.0\% & 13.0\% & 20~$^\circ$C / 55\% \\
+    Custom (default) & 15.0\% & 15.1--19.0\% & 19.0\% & 22~$^\circ$C / 60\% \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+Ambient humidity is scored identically on the dashboard (\texttt{DashboardView.jsx}) and in Telegram summary cards (\texttt{reviewCard.js}): $\text{RH} \le 55\%$ is scored \textit{Good / Optimal Storage Air}, $55.1\text{--}65\%$ is \textit{Moderate}, and $> 65\%$ is \textit{Alert / High Humidity Risk}. Insect occurrence risk (\texttt{classifyInsectOccurrence}) outputs:
+\begin{itemize}
+  \item \textbf{High:} Moisture $>$ safe threshold inside the 25--35~$^\circ$C warm breeding zone, or moisture $> \text{safe} + 2.5\%$ under non-cold/non-dry ambient conditions.
+  \item \textbf{Moderate:} Moisture $>$ safe threshold, or temperature in 25--35~$^\circ$C combined with $\text{RH} \ge 65\%$.
+  \item \textbf{Low:} Moisture within safe limit without combined warm-humid conditions.
+\end{itemize}
+
+\subsection{Operational Lot-Sampling Heuristic and Telegram Audit Cards}
+For large lots of size $N > 10$, \texttt{backend/src/db.js} computes an inspection target $\min(\,N,\, \max(5,\, \lceil \sqrt{N} \rceil)\,)$ (10 sample bags for $N = 100$, or 32 for $N = 1000$). Adapted from classic $\sqrt{N}+1$ receiving rules, $\lceil \sqrt{N} \rceil$ scales manual inspection effort sublinearly with lot size as a practical operational heuristic rather than an ISO~2859 / AQL statistical acceptance plan. Under hypergeometric sampling without replacement at $N = 100$ and $n = 10$ bags, the probability of missing a single isolated wet bag ($k = 1$) is $1 - 10/100 = 0.90$ (90\%), and for $k = 5$ wet bags it is $\binom{95}{10}/\binom{100}{10} \approx 58.4\%$. This miss probability motivates GrainGuard's two-step workflow: operators toggle from \textit{Step~1: Sample Lot} (unloading screening) to \textit{Step~2: Corner Hotspot Node} for continuous in-storage monitoring of vulnerable perimeter or corner bags. Pressing Button~1 (\texttt{GPIO 18}) increments \texttt{TOTAL BAGS} and unlocks wet-bag flagging for that bag; if an estimated moisture index exceeds the active crop cutoff or reaches \texttt{WET / WATER}, \texttt{WET BAGS} increments once for that bag without repeating on dry/wet bounces.
+
+Pressing Button~2 (\texttt{GPIO 19}) emits \texttt{event = "batch\_review"}, prompting \texttt{backend/\allowbreak src/\allowbreak telegram.js} to render an 800$\times$470~px SVG summary card to PNG via \texttt{@resvg/\allowbreak resvg-js}~\cite{resvg} and dispatch a single multipart \texttt{POST /sendPhoto} request to the Telegram Bot API containing \texttt{chat\_id}, \texttt{photo}, and a compact caption (crop, total/wet bag counts, temperature, air quality label, insect risk level, and lot details).
+
+\section{Software Stack and Interactive 3D Hardware Twin}
+The backend (\texttt{backend/\allowbreak src/\allowbreak server.js}) runs Express~5 on port~4000 with SQLite persistence (\texttt{node:sqlite}, WAL mode) and broadcasts live telemetry, alert state transitions, settings, and batch counts over \texttt{/ws}. Exposed REST routes cover \texttt{/api/health}, \texttt{/api/readings}, \texttt{/api/\allowbreak readings/\allowbreak export.csv}, \texttt{/api/alerts}, \texttt{/api/settings}, \texttt{/api/\allowbreak alert-control}, \texttt{/api/\allowbreak bag-count}, \texttt{/api/\allowbreak batch-reset}, \texttt{/api/\allowbreak batch-config}, \texttt{/api/\allowbreak batch-review}, \texttt{/api/telemetry}, \texttt{/api/simulate}, and \texttt{/api/\allowbreak serial/\allowbreak \{ports, connect, disconnect, line\}}.
+
+The frontend uses React~19, Vite, Tailwind CSS, Motion, Recharts, and Three.js (0.188.0)~\cite{threejs}. Besides the live monitoring dashboard (\texttt{/dashboard}) and alert log (\texttt{/notifications}), the \texttt{/hardware} route (\texttt{Hardware.jsx}) renders an interactive 3D digital twin of the exact physical breadboard using \texttt{OrbitControls} constrained to an upper 180$^\circ$ hemisphere (\texttt{minPolarAngle} $= 0.15$, \texttt{maxPolarAngle} $= \pi/2 - 0.12$, azimuth $[-\pi/2, \pi/2]$), procedural canvas textures, \texttt{CatmullRomCurve3} \texttt{TubeGeometry} jumper wires, raycasted selection, Input/Output filtering, and synchronized Overview, Pinout, and Specifications tabs.
+
+\section{Experimental Validation and Verification}
+
+\subsection{Live ESP32 Bench Measurements and Pulsed Duty-Cycle Analysis}
+Bench testing was conducted with the DOIT ESP32 DEVKIT V1 connected on \texttt{COM3} (115200~baud) using a $47\,\mathrm{k}\Omega$ reference resistor under the \texttt{Paddy / Rice} preset (provisional index-based alert threshold \texttt{safeMoistureThreshold = 14.0}) at ambient 28.9~$^\circ$C and 83.0--84.0\% RH. Following \texttt{classifyInsectOccurrence} (\texttt{sensorMath.js}), the open-air baseline (28.9~$^\circ$C, 83.0--84.0\% RH, 0.0\% index) logged \textit{Moderate} insect risk because ambient conditions satisfied the warm-humid rule ($25 \le T \le 35^\circ\text{C}$ and $\text{RH} \ge 65\%$) without exceeding the moisture threshold. In contrast, the damp-grain state (28.9~$^\circ$C, 89\% RH, 48.7\% mean logged index; 48.3\% single capture) satisfied both \texttt{moisture > safeThreshold} and the 25--35~$^\circ$C warm breeding zone, triggering \textit{High} insect occurrence risk. Table~\ref{tab:results} summarizes the single-capture voltage, ADC percentage, and uncalibrated 0--100 HW-080 estimated moisture index values against the provisional 14.0 alert threshold, and Figs.~\ref{fig:dry}--\ref{fig:telegram} show the cropped dashboard captures in sequence.
+
+From the firmware timing constants in \texttt{config.h}, each 500~ms measurement cycle excites the $47\,\mathrm{k}\Omega$ divider for $\approx 9.6$~ms (8~ms settle + 16 ADC1 samples at $100\,\mu\text{s}$ + $50\,\mu\text{s}$ discharge) and holds \texttt{GPIO 32} at high impedance for the remaining $\approx 490.4$~ms ($1.92\%$ active duty cycle). This yields an approximately 98.1\% reduction in nominal probe excitation time (9.6~ms active per 500~ms cycle) compared with continuous DC excitation.
+
+\begin{table}[!t]
+  \centering
+  \caption{Live ESP32 Bench Test Measurements (Paddy / Rice, 47~$\mathrm{k}\Omega$ Divider)}
+  \label{tab:results}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{Test Condition} & \textbf{ADC \%} & \textbf{Voltage} & \textbf{Est. Moisture Index} & \textbf{Status / Alert} \\
+    \midrule
+    Open Air (Dry) & 100\% (4095) & 3134~mV & 0.0\% & \texttt{DRY / AIR} (OFF) \\
+    Damp Grain & 86\% & 2864~mV & 48.3\% & \texttt{DAMP / TOUCH} (ACTIVE) \\
+    Water Immersion & 38\% & 1394~mV & 89.8\% & \texttt{WET / WATER} (ACTIVE) \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\begin{figure*}[!t]
+  \centering
+  \begin{minipage}[t]{0.485\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig1_dry.png}
+    \caption{Live dashboard baseline in open air (3134~mV, 100\% ADC, 0.0\% est. index, \texttt{DRY / AIR}, Alert OFF).}
+    \label{fig:dry}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.485\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig2_water.jpg}
+    \caption{Water immersion test (1394~mV, 38\% ADC, 89.8\% est. index, \texttt{WET / WATER}, Alert ACTIVE).}
+    \label{fig:water}
+  \end{minipage}
+
+  \vspace{0.75em}
+
+  \begin{minipage}[t]{0.485\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig3_damp.jpg}
+    \caption{Damp grain test (2864~mV, 86\% ADC, 48.3\% est. index, \texttt{DAMP / TOUCH}, Alert ACTIVE).}
+    \label{fig:damp}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.485\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig4_telegram.jpg}
+    \caption{Hardware button verification: GPIO~18 logged \texttt{TOTAL BAGS = 1} (\texttt{Sample 1/10 of 100}) and GPIO~19 triggered ``Sent Telegram Batch Summary!''.}
+    \label{fig:telegram}
+  \end{minipage}
+\end{figure*}
+
+During workflow verification, pressing Push Button~1 on \texttt{GPIO 18} incremented \texttt{TOTAL BAGS} from 0 to 1 (\texttt{WET BAGS: 0}, \texttt{Sample 1/10 of 100}), and pressing Push Button~2 on \texttt{GPIO 19} dispatched the Telegram batch card (``Sent Telegram Batch Summary!'').
+
+\subsection{Temporal Signal Stability and Validation Summary}
+To evaluate temporal signal stability under steady bench conditions, $n = 500$ consecutive ESP32 serial records (\texttt{grainguard-readings~(4).csv}, 500~ms poll interval, $47\,\mathrm{k}\Omega$ divider, 28.9~$^\circ$C, 89--90\% RH) were exported from SQLite and grouped by state: Open Air ($n = 404$), Damp Grain ($n = 45$), and Water Immersion ($n = 51$ total rows, comprising $n = 32$ steady-plateau samples at $\ge 85\%$ estimated index and 19 probe-insertion/removal transition samples). Note that these consecutive time-series polls are autocorrelated and quantify temporal signal stability within a session rather than 500 independent physical insertion/removal trials. End-to-end Telegram delivery latency was measured at 3.3~s in a single stopwatch trial from GPIO~19 button press to Telegram receipt (covering debounce, serial/WebSocket relay, SVG-to-PNG rendering via \texttt{@resvg/\allowbreak resvg-js}, and multipart \texttt{/sendPhoto} upload). Table~\ref{tab:validation} reports mean $\pm$ SD voltage, raw 12-bit ADC, and estimated divider moisture index alongside GPIO response timings and reference calibration status.
+
+\begin{table}[!t]
+  \centering
+  \caption{Temporal Signal Stability and System Validation ($n = 500$ Consecutive 500~ms Polls, $47\,\mathrm{k}\Omega$ Divider, 28.9~$^\circ$C, 89--90\% RH)}
+  \label{tab:validation}
+  \setlength{\tabcolsep}{6pt}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{Validation Metric} & \textbf{Scope ($n$)} & \textbf{Measured Stability / Status} \\
+    \midrule
+    Open Air (\texttt{DRY / AIR}) & $n = 404$ polls & $3133.8 \pm 2.8$~mV, ADC $4094.5 \pm 6.7$, $0.0 \pm 0.0\%$ idx \\
+    Damp Grain (\texttt{DAMP / TOUCH}) & $n = 45$ polls & $2856.0 \pm 10.4$~mV, ADC $3497.4 \pm 18.9$, $48.7 \pm 0.5\%$ ($47.9$--$49.8\%$) \\
+    Water Plateau ($\ge 85\%$) & $n = 32$ polls & $1434.3 \pm 60.9$~mV, ADC $1602.9 \pm 75.2$, $88.8 \pm 1.4\%$ ($85.6$--$90.9\%$) \\
+    Water All (dip/removal) & $n = 51$ polls & $1675.1 \pm 343.3$~mV, ADC $1902.5 \pm 428.2$, $83.2 \pm 8.2\%$ ($60.8$--$90.9\%$) \\
+    GPIO~18 bag-counter & Interrupt & $> 15$~ms debounce (\texttt{DEBOUNCE\_MS = 15}) \\
+    GPIO~19 $\rightarrow$ Telegram PNG & End-to-end & $3.3$~s (single stopwatch trial, button press to Telegram receipt) \\
+    Gravimetric / commercial error & Grain MC & Out of current bench scope (planned future work) \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\subsection{Automated Software Verification}
+All 12/12 backend unit tests (\texttt{node --test test/*.test.js}) passed across divider calibration, serial line parsing, SQLite persistence, bag counting, PNG card generation, and HTTP endpoints. TypeScript checking (\texttt{tsc --noEmit}) and the Vite production build (\texttt{npm run build}) completed with exit code 0 (2592 modules transformed).
+
+\section{Limitations and Future Work}
+The current implementation retains several engineering and statistical constraints:
+\begin{enumerate}
+  \item \textbf{Wi-Fi Transport Disabled by Default:} Firmware defaults to \texttt{ENABLE\_WIFI = 0} for reliable USB serial acquisition; enabling HTTPS POST uses \texttt{WiFiClientSecure.\allowbreak setInsecure()}, skipping TLS certificate validation.
+  \item \textbf{Windows-Only Read-Only Serial Bridge:} \texttt{backend/\allowbreak src/\allowbreak serialBridge.js} relies on \texttt{powershell.exe} and \texttt{.NET} \texttt{System.\allowbreak IO.\allowbreak Ports.\allowbreak SerialPort} (returning no ports on non-Windows hosts) and does not send runtime configuration commands back to the ESP32.
+  \item \textbf{Volatile Bag-Wet Latch and Static Firmware LED Limit:} \texttt{currentBagMarkedWet} in \texttt{backend/\allowbreak src/\allowbreak db.js} is stored in server memory and resets if the backend restarts mid-bag, while the hardware LED cutoff in \texttt{config.h} remains fixed at 14.0\% unless updated for non-paddy crops.
+  \item \textbf{Operational Sampling Heuristic vs. Formal Acceptance Plans:} The $\lceil\sqrt{N}\rceil$ rule scales unloading checks sublinearly (10 of 100, or 32 of 1000 bags) as an operational heuristic rather than an ISO~2859 / AQL sampling plan. Without replacement at $N = 100$ and $n = 10$, missing an isolated wet bag ($k = 1$) has probability $1 - 10/100 = 0.90$ (90\%) and missing $k = 5$ wet bags has probability $\approx 58.4\%$, motivating paired continuous Step~2 corner hotspot monitoring.
+  \item \textbf{Temporal Stability vs. Independent Multi-Bag Trials and Probe Longevity:} While the $n = 500$ consecutive 500~ms polls verify temporal signal stability and the 98.1\% excitation-time reduction slows electrolytic wear, independent multi-bag/multi-insertion repeatability trials and calibration of HW-080 divider indices against oven-dry gravimetric standards or non-contact capacitive probes~\cite{singh2017} remain planned future work.
+\end{enumerate}
+
+\section{Conclusion}
+GrainGuard integrates 98.1\%-idle pulsed $47\,\mathrm{k}\Omega$ divider sensing, DHT11 ambient monitoring, provisional crop-tailored alert and insect risk rules, an operational $\lceil\sqrt{N}\rceil$ lot heuristic, an interactive Three.js \texttt{/hardware} view, and automated Telegram PNG batch cards in a reproducible low-cost platform. Live ESP32 bench runs and $n = 500$ consecutive 500~ms polls confirmed temporal signal stability and estimated moisture-index separation across open air ($3133.8 \pm 2.8$~mV, $0.0 \pm 0.0\%$), damp grain ($2856.0 \pm 10.4$~mV, $48.7 \pm 0.5\%$), and steady water immersion ($1434.3 \pm 60.9$~mV, $88.8 \pm 1.4\%$), alongside active-LOW GPIO~18 bag counting, 3.3~s end-to-end GPIO~19 Telegram batch dispatch, and all automated backend and frontend build checks; independent multi-insertion repeatability, gravimetric reference calibration, and multi-trial latency profiling remain queued as next-step validation.
+
+\begin{thebibliography}{9}
+  \bibitem{singh2017}
+  C. B. Singh and J. M. Fielke, ``Recent developments in stored grain sensors, monitoring and management technology,'' \textit{IEEE Instrum. Meas. Mag.}, vol. 20, no. 3, pp. 32--55, Jun. 2017.
+
+  \bibitem{karlicic2020}
+  M. Karli\v{c}i\'{c} et al., ``Design of stored grain monitoring system based on NB-IoT,'' in \textit{Proc. 28th Telecommun. Forum (TELFOR)}, IEEE, 2020.
+
+  \bibitem{sindwani2020}
+  A. Sindwani et al., ``Prediction and monitoring of stored food grains health using IoT enable nodes,'' in \textit{Proc. IEEE Int. Conf. Comput., Power Commun. Technol. (GUCON)}, 2020.
+
+  \bibitem{ziegler2021}
+  V. Ziegler, R. T. Paraginski, and C. D. Ferreira, ``Grain storage systems and effects of moisture, temperature and time on grain quality: A review,'' \textit{J. Stored Products Res.}, vol. 91, p. 101770, 2021.
+
+  \bibitem{espressif_esp32}
+  Espressif Systems, \textit{ESP32 Series Datasheet}, ver. 4.3, 2023. [Online]. Available: \url{https://www.espressif.com}
+
+  \bibitem{aosong_dht11}
+  Aosong Electronics, \textit{DHT11 Humidity \& Temperature Sensor Datasheet}. [Online]. Available: \url{https://www.mouser.com/datasheet/2/758/DHT11-Technical-Data-Sheet-Translated-Version-1143054.pdf}
+
+  \bibitem{adafruit_dht}
+  Adafruit Industries, \textit{DHT Sensor Library for Arduino (v1.4.6)} and \textit{Adafruit Unified Sensor (v1.1.14)}. [Online]. Available: \url{https://github.com/adafruit/DHT-sensor-library}
+
+  \bibitem{resvg}
+  Yevhenii Reizner, \textit{resvg / @resvg/resvg-js: SVG Rendering Library}. [Online]. Available: \url{https://github.com/RazrFalcon/resvg}
+
+  \bibitem{threejs}
+  R. Cabello et al., \textit{Three.js: JavaScript 3D Library (v0.188.0)}. [Online]. Available: \url{https://threejs.org}
+\end{thebibliography}
+
+\end{document}
